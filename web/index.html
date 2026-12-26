@@ -16,7 +16,7 @@
      to drop this meta — the status bar then goes opaque and takes the page color. -->
 <meta name="mobile-web-app-capable" content="yes">
 <title>Muscovado</title>
-<link rel="stylesheet" href="app.css">
+<link rel="stylesheet" href="app.css?v=touch-11">
 </head>
 <body>
 
@@ -35,7 +35,7 @@
 
   <!-- ══════════ Session list (slides in from the left) ══════════ -->
   <div class="sessions-backdrop" id="sessionsBackdrop"></div>
-  <aside class="sessions" id="sessions" aria-hidden="true">
+  <aside class="sessions" id="sessions" aria-hidden="true" inert>
     <div class="sessions-head">
       <span class="sessions-title">Chats</span>
     </div>
@@ -56,7 +56,10 @@
   <!-- ══════════ Top status bar ══════════ -->
   <header class="topbar">
     <div class="brand">
-      <span class="logo-orb"></span>
+      <button id="openChats" class="open-chats" type="button" aria-label="Open chats"
+              aria-controls="sessions" aria-expanded="false">
+        <span class="logo-orb" aria-hidden="true"></span>
+      </button>
       <span class="brand-name">Muscovado</span>
       <span class="brand-state" id="brandState" data-state="good" title="Latency">
         <span class="bs-dot"></span><span class="bs-text">42 ms</span>
@@ -67,32 +70,28 @@
   <!-- ══════════ Pull-up image panel ══════════ -->
   <div class="drawer-backdrop" id="drawerBackdrop"></div>
 
-  <!-- Clip layer: its bottom edge sits exactly on the top edge of the composer.
-       The drawer slides inside it, so the revealed part can only grow out of
-       that top edge and never pokes out beside or below the input field. -->
+  <!-- The sheet unfolds around its center above the composer. -->
   <div class="drawer-clip" id="drawerClip">
-  <section class="drawer" id="drawer" aria-hidden="true">
-    <div class="drawer-grip" id="drawerGrip">
-      <span class="grip-bar"></span>
-    </div>
+    <section class="drawer" id="drawer" aria-labelledby="drawerTrigger" aria-hidden="true">
+      <div class="drawer-sheet">
+        <div class="drawer-body">
 
-    <div class="drawer-body">
+          <!-- Preview: images returned by Hermes (only one shown for now) -->
+          <div class="preview-stage empty" id="previewStage">
+            <img class="preview-img" id="previewImg" draggable="false" alt="" hidden>
+            <div class="preview-empty" id="previewEmpty">
+              <svg viewBox="0 0 24 24" aria-hidden="true">
+                <rect x="3" y="4" width="18" height="16" rx="2.5"/>
+                <circle cx="8.5" cy="9.5" r="1.6"/>
+                <path d="M21 16l-5-5-6 6-2.5-2.5L3 19"/>
+              </svg>
+              <span>No image</span>
+            </div>
+          </div>
 
-      <!-- Preview: images returned by Hermes (only one shown for now) -->
-      <div class="preview-stage empty" id="previewStage">
-        <img class="preview-img" id="previewImg" alt="" hidden>
-        <div class="preview-empty" id="previewEmpty">
-          <svg viewBox="0 0 24 24" aria-hidden="true">
-            <rect x="3" y="4" width="18" height="16" rx="2.5"/>
-            <circle cx="8.5" cy="9.5" r="1.6"/>
-            <path d="M21 16l-5-5-6 6-2.5-2.5L3 19"/>
-          </svg>
-          <span>No image</span>
         </div>
       </div>
-
-    </div>
-  </section>
+    </section>
   </div>
 
   <!-- ══════════ Conversation area ══════════ -->
@@ -105,14 +104,17 @@
   <div class="voice-hud" id="voiceHud" aria-hidden="true">
     <div class="vh-wave" id="vhWave"></div>
     <div class="vh-text" id="vhText">Listening…</div>
-    <div class="vh-hint" id="vhHint">Release to send · swipe up to cancel</div>
+    <div class="vh-hint" id="vhHint">Release to send · Swipe up to keep a draft</div>
   </div>
 
   <footer class="composer" id="composer">
+    <div class="voice-review"><span id="reviewStatus" role="status"></span>
+      <button id="restoreTranscript" type="button" hidden>Restore original</button></div>
     <div class="composer-gesture" id="composerGesture">
-      <div class="drawer-trigger" id="drawerTrigger" aria-label="Swipe up to open panel">
-        <span class="dt-pill"></span>
-      </div>
+      <button class="drawer-trigger" id="drawerTrigger" type="button" aria-label="Image preview"
+              aria-controls="drawer" aria-expanded="false">
+        <span class="dt-pill" aria-hidden="true"></span>
+      </button>
 
       <div class="input-bar" id="inputBar">
         <div class="field-wrap">
@@ -124,6 +126,9 @@
           <div class="field-ph" aria-hidden="true"></div>
         </div>
 
+        <button id="clearDraft" type="button" aria-label="Clear text" hidden>
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18"/></svg>
+        </button>
         <button class="send-btn" id="sendBtn" aria-label="Send" disabled>
           <svg viewBox="0 0 24 24"><path d="M12 19V5M6 11l6-6 6 6"/></svg>
         </button>
@@ -134,7 +139,7 @@
 </div>
 
 <script src="markdown.js"></script>
-<script src="app.js"></script>
-<script src="composer.js"></script>
+<script src="app.js?v=touch-11"></script>
+<script src="composer.js?v=touch-11"></script>
 </body>
 </html>

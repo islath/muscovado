@@ -11,6 +11,7 @@ python3 server/config_gen.py init
 #   "cookie_secure": false
 python3 server/set_password.py
 
+python3 server/gateway.py        # separate terminal, application connectors
 python3 server/authd.py        # terminal A
 python3 server/dev_proxy.py    # terminal B → http://127.0.0.1:9122/ai/
 ```

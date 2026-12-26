@@ -1,0 +1,14 @@
+[Unit]
+Description=Muscovado application gateway
+After=network-online.target
+
+[Service]
+WorkingDirectory=%h/muscovado/server
+ExecStart=/usr/bin/python3 %h/muscovado/server/gateway.py
+Restart=on-failure
+RestartSec=3
+NoNewPrivileges=yes
+PrivateTmp=yes
+
+[Install]
+WantedBy=default.target

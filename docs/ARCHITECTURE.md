@@ -109,13 +109,13 @@ New sessions are created with a random `bk`, which Hermes adopts as the title �
 
 ```
 long-press the composer for 180ms
-  → composer.js classifies the gesture (long-press / tap / swipe-up to cancel)
+  → first hold requests microphone permission if needed, then waits for another hold
   → WebAudio captures PCM: AudioContext → MediaStreamSource → ScriptProcessor
   → on release: merge Float32 buffers → linear downsample to 16k → build a WAV by hand
   → POST /api/asr (Cookie + X-CSRF + Origin)
   → authd validates, then forwards to 127.0.0.1:9131/transcribe
   → asr_api.py: ffmpeg decode → sherpa-onnx Paraformer → {text, seconds, ms}
-  → the frontend fills in the text and sends it; a swipe-up cancel discards it without uploading
+  → optional AI correction, then send on release or keep a draft on swipe-up
 ```
 
 ### Why not MediaRecorder
@@ -126,16 +126,15 @@ Capturing PCM with WebAudio and building the WAV ourselves means the capture cha
 
 ### Why permission and the audio chain are separated
 
-- **Permission**: `getUserMedia` is called 300ms after page load. On iOS this is usually rejected without a gesture, so the call is silent and does not bother the user.
-- **Audio chain**: the `AudioContext` must be created inside the same user gesture that uses it. Created at page load, it is judged gesture-less and stays **permanently suspended** — a later `resume()` inside a touch handler does not revive it (reproduced in testing), and reusing it records silence.
-
-So: acquire the stream at load time, build the audio graph at the moment of press. Each entry into recording also checks `state !== 'running'` and, if so, rebuilds once inside the same gesture.
+A silent permission query lets returning users start recording on the first hold.
+When permission is missing or unknown, the first hold requests access and ends
+without building an audio graph, clearing text or sending audio. The stream is
+muted for up to 30 seconds while waiting for a fresh hold. The recording HUD
+appears when capture starts. The microphone is released after five minutes
+of recording inactivity or when the page is hidden via `pagehide`.
 
 ### Points to remember
 
-- `getUserMedia` must be the **first await** in `ensureCaptureChain`. If `await ctx.resume()` runs first, the call lands outside the gesture and iOS rejects it outright — the symptom is "pressing never brings up the permission prompt".
-- **Stream acquisition and graph creation must be decided separately.** An earlier version was written as `if (!micLive()) { acquire stream; build graph }`; once the stream already existed from the early permission request, the whole block was skipped and `onaudioprocess` never fired a single byte. The symptom was "I clearly spoke, but it says no audio was recorded".
-- The microphone is released automatically after 5 minutes idle (so the recording indicator is not left on) and on `pagehide`.
 - The client enforces a hard 25-second transcription timeout, and the HUD shows elapsed seconds, so it never sits on "transcribing" forever.
 - `asr_api` uses its recognizer serially; a request that waits more than 15 seconds gets a 503, so one stuck request cannot block everything behind it.
 
@@ -150,7 +149,7 @@ So: acquire the stream at load time, build the audio graph at the moment of pres
 | Tap the composer (< 320ms) | Enter keyboard input |
 | Hold for 180ms | Start recording, HUD appears |
 | Swipe up > 64px while recording | Cancel (nothing uploaded on release) |
-| Swipe up on the input bar | Pull out the image preview |
+| Push the handle or input bar up | Stretch the line to the preview center, then unfold the preview |
 | Swipe down inside the preview | Collapse it |
 | Swipe right from the left edge | Open the session list |
 | Swipe the session list left > 26% | Collapse it |
@@ -182,9 +181,10 @@ The frontend adds two more safeguards: on a `done` event it calls `cancel()` on 
 
 ### Preview panel
 
-- `.drawer-clip` is a clipping layer whose bottom edge sits on the top edge of the composer. The panel slides inside it, so the revealed part can only "grow" out of the top edge and never shows through beside the composer.
-- Height is `auto` to fit the content; the empty state is a 16:9 card, and with an image the border hugs the image.
-- While collapsed, the clipping layer is `pointer-events: none` (otherwise it swallows touches across the whole page); it is enabled only when open. **Anywhere the panel's `open` state changes must update the clipping layer in sync** — miss one place and "swipe down to collapse does nothing".
+- The handle grows with the drag until it reaches the center of the preview and spans the straight edge of the input bar. From there its outline opens symmetrically. The stroke keeps the handle color until the panel is fully open.
+- The preview uses the grid area above the composer. A rounded clip reveals the sheet at its natural size. Both opening and closing use the same progress value, including when the user reverses direction.
+- Touch drags give one 8 ms tick at the center. A completed state change gives a 16 ms pulse when opened or 12 ms when closed. A cancelled drag has no completion pulse. If vibration is unavailable, a brief outline marks the same events unless reduced motion is enabled.
+- The empty state uses a 16:9 card. Images keep their aspect ratio. The backdrop and panel accept input only when open.
 
 ### iOS background-colour consistency
 

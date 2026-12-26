@@ -242,6 +242,7 @@ Losing them only means logging in again; Hermes's conversation history (in `~/.h
 ## 9. Local development
 
 ```bash
+python3 server/gateway.py        # separate terminal, application connectors
 python3 server/authd.py          # backend, in the foreground so logs are visible
 python3 server/dev_proxy.py      # in another terminal, port 9122, emulates the /ai mount point
 ```

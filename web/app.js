@@ -14,6 +14,17 @@ const BASE = location.pathname.replace(/[^/]*$/, '');
 /* ───────────────────────── State ───────────────────────── */
 /* Input/voice state lives in composer.js (keeps the two gesture handlers from fighting) */
 
+// Haptics are optional. A browser refusing vibration must never interrupt a
+// gesture or be mistaken for a microphone failure.
+function vibratePhone(pattern) {
+  if (!navigator.maxTouchPoints || document.hidden) return false;
+  try {
+    return navigator.vibrate?.(pattern) === true;
+  } catch {
+    return false;
+  }
+}
+
 /* ───────────────────────── Message rendering ───────────────────────── */
 const msgList = $('#msgList');
 
@@ -43,7 +54,7 @@ function addTyping(label) {
   el.id = 'typingMsg';
   el.innerHTML = `<div class="avatar"></div><div class="bubble">`
     + `<span class="typing"><i></i><i></i><i></i></span>`
-    + `<span class="typing-note">${esc(label || 'Connecting to Hermes')} <b>0.0s</b></span>`
+    + `<span class="typing-note">${esc(label || 'Connecting to backend')} <b>0.0s</b></span>`
     + `</div>`;
   msgList.appendChild(el);
   scrollBottom();
@@ -174,6 +185,11 @@ const ready = apiFetch('session')
   .then((d) => { csrfToken = d.csrf; return d; })
   .catch(() => null);
 
+window.__correctTranscript = (text, signal) => apiFetch('asr/correct', {
+  method: 'POST', headers: { 'Content-Type': 'application/json' },
+  body: JSON.stringify({ text }), signal,
+});
+
 /* Speech transcription: hand the recorded audio to the backend (which forwards
    it to the local asr_api). Lives here because it reuses CSRF/401 handling;
    composer.js does not deal with auth. Has a hard 25s timeout: a stuck network
@@ -227,6 +243,9 @@ function send(text, isVoice = false) {
 function drainQueue() {
   if (busy || !sendQueue.length) return;
   const { text, isVoice } = sendQueue.shift();
+  const view = viewVersion;
+  const targetSid = activeSid;
+  const targetBk = activeBk;
   addUser(text, isVoice);
   busy = true;
 
@@ -248,6 +267,8 @@ function drainQueue() {
     let acc = '';
     let started = performance.now();
     let sid = null;
+    let accepted = false;
+    let stall;
 
     /* ── Thinking trace ───────────────────────────────
        Before the first token, Hermes may run several tools (seconds to tens
@@ -454,8 +475,8 @@ function drainQueue() {
         headers: { 'Content-Type': 'application/json', 'X-CSRF': csrfToken || '' },
         body: JSON.stringify({
           message: text,
-          bk: activeSid ? undefined : activeBk,
-          rid: activeSid || undefined,
+          bk: targetSid ? undefined : targetBk,
+          rid: targetSid || undefined,
         }),
       });
       if (res.status === 401) {
@@ -480,7 +501,7 @@ function drainQueue() {
          without local knowledge, so read() hangs forever — "stuck until refresh".
          A healthy answer always produces output within that window (even the
          slowest first token has heartbeats). */
-      const stall = setInterval(() => {
+      stall = setInterval(() => {
         if (performance.now() - lastChunkAt > 90000) {
           clearInterval(stall);
           try { reader.cancel(); } catch (e) { /* already closed */ }
@@ -489,6 +510,7 @@ function drainQueue() {
 
       for (;;) {
         const { value, done } = await reader.read();
+        if (view !== viewVersion) { await reader.cancel(); return; }
         if (done) break;
         lastChunkAt = performance.now();
         buf += decoder.decode(value, { stream: true });
@@ -522,6 +544,7 @@ function drainQueue() {
           } else if (evt.type === 'done') {
             sid = evt.session_id || sid;
             sawDone = true;
+            accepted = evt.accepted === true;
             finishThink();
             /* done means we're finished. Don't wait for read() to return done
                again: despite Connection: close, the TCP FIN can be delayed
@@ -546,10 +569,12 @@ function drainQueue() {
 
       try { t.remove(); } catch (e) { /* already removed */ }
       flushBubble();                      /* paint the final chunk immediately at wrap-up */
-      if (!bubbleBox) {
-        addAI(acc || '(Hermes returned no text)');
+      if (!bubbleBox && accepted && !acc) {
+        // A delivery acknowledgement has no assistant message.
+      } else if (!bubbleBox) {
+        addAI(acc || '(Backend returned no text)');
       } else if (!acc.trim()) {
-        bubbleBox.textContent = '(Hermes returned no text)';
+        bubbleBox.textContent = '(Backend returned no text)';
       }
 
       /* Stream ended without done: content may be partial.
@@ -578,6 +603,7 @@ function drainQueue() {
         }
       }
     } catch (err) {
+      if (view !== viewVersion) return;
       try { t.remove(); } catch (e) { /* already removed */ }
       const msg = (err && err.message) ? err.message : 'Unknown error';
       /* If content exists, keep the markdown render and only append the error
@@ -616,310 +642,231 @@ function once(fn) {
   };
 }
 
-/* ───────────────────────── Pull-up drawer ───────────────────────── */
+/* ───────────────────────── Pull-up preview ───────────────────────── */
 const drawer = $('#drawer');
 const drawerClip = $('#drawerClip');
 const backdrop = $('#drawerBackdrop');
-const grip = $('#drawerGrip');
-const composerGesture = $('#composerGesture');
+const trigger = $('#drawerTrigger');
+const pill = trigger.querySelector('.dt-pill');
+const drawerBody = drawer.querySelector('.drawer-body');
+const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)');
 
-let dOpen = false;
-
-function setClipOpen(on) {
-  if (!drawerClip) return;
-  drawerClip.classList.toggle('open', !!on);
-}
-
-function drawerOpen() {
-  /* Don't use `if (dOpen) return`: during a drag bounce dOpen may already be
-     true, yet the card still has to be restored to the open position. */
-  dOpen = true;
-  drawer.style.transform = '';
-  drawer.classList.remove('dragging');
-  drawer.classList.add('open');
-  setClipOpen(true);
-  drawer.setAttribute('aria-hidden', 'false');
-  backdrop.classList.add('show');
-}
-function drawerClose() {
-  dOpen = false;
-  drawer.style.transform = '';
-  drawer.classList.remove('dragging');
-  drawer.classList.remove('open');
-  setClipOpen(false);
-  drawer.setAttribute('aria-hidden', 'true');
-  backdrop.classList.remove('show');
-}
-
-/* Whether the user intends the panel to be open.
-   Don't read the .open class: it's temporarily removed during drags so the
-   inline transform takes over, while the intent is still open. Use dOpen then. */
-function isOpen() {
-  if (drawer.classList.contains('dragging')) return dOpen;
-  const actual = drawer.classList.contains('open');
-  if (dOpen !== actual) dOpen = actual;
-  return dOpen;
-}
-function drawerToggle() { dOpen ? drawerClose() : drawerOpen(); }
-
-function drawerHeight() { return drawer.getBoundingClientRect().height; }
-
-/* ── Grip: left to the unified swipe-down handler ─────
-   The grip used to have its own pointer drag logic that double-responded with
-   the drawer's touch handler (each swipe applied twice: track, then snap back).
-   It's now purely visual with no event listeners. */
-
-/* ── Pull up: open the panel from the whole composer area (pill + field) ──
-   Listens to touch + pointer directly, independent of composer.js state.
-   Key: the composer veil calls preventDefault, so touchstart must be taken in
-   the capture phase, and a large enough movement is a "pull up", not "hold to talk". */
-/* ── Pull up: slide the card out of the whole composer area (pill + field) ──
-   What makes it feel attached to the finger:
-   1. Add .dragging (transition:none) to the drawer during drags, or every
-      transform write lags behind the 0.34s transition and feels floaty.
-   2. Move with translate3d batched through rAF, at most one write per frame.
-   3. The open state reuses the same transform math, so drag and animation are continuous. */
-const PULL_START_PX = 6;        // beyond this the pull is "dragging" and tracking the finger
-const OPEN_THRESHOLD = 0.32;    // open once dragged past 32% of card height
-const VELOCITY_FLICK = 0.8;     // px/ms — a fast flick also opens/closes
-const FLICK_MIN_RATIO = 0.18;   // a flick needs at least 18% of card height to fire, so taps don't
-
+const PULL_START_PX = 6;
+const unit = n => Math.max(0, Math.min(1, n));
+const smooth = n => { const x = unit(n); return x * x * (3 - 2 * x); };
 let pull = null;
+let dOpen = false;
+let progress = 0, goal = 0, settle = null;
+let lift = 0, travel = 0, panelRadius = 0;
+let frame = 0, lastFrame = 0;
 
-function drawerH() {
-  return drawer.offsetHeight || Math.round(window.innerHeight * 0.74);
+function drawerFeedback(duration) {
+  if (document.hidden || vibratePhone(duration) || reducedMotion.matches) return;
+  pill.classList.add('feedback');
 }
-function composerH() {
-  return parseFloat(getComputedStyle(document.documentElement)
-    .getPropertyValue('--composer-h')) || 84;
-}
+pill.addEventListener('animationend', e => {
+  if (e.animationName === 'drawerFeedback') pill.classList.remove('feedback');
+});
 
-/* Write transform.
-   Deliberately not batched through requestAnimationFrame: rAF doesn't fire
-   when the page is hidden/throttled, causing the hard-to-debug "drag does
-   nothing". touchmove already fires per frame, so writing synchronously is fine. */
-function scheduleTransform(value) {
-  drawer.style.transform = value;
-}
-
-/* Convert "how many pixels of card are visible" into a transform.
-   Scale for visible: 0 = fully collapsed, drawerH() + composerH() = fully open.
-   The pull gesture's dy uses this directly (drag distance = reveal, capped at
-   the full hide distance). */
-function transformFor(visible) {
-  /* Hide distance = the drawer's own height.
-     The drawer slides inside .drawer-clip, whose bottom edge is the composer's
-     top edge, so at zero offset the whole card is clipped out; every pixel
-     moved up reveals one pixel — it appears to slide out of the input's top
-     edge, not rise from the bottom of the screen. */
-  const hideOffset = drawerH();
-  const v = Math.max(0, Math.min(hideOffset, visible));
-  return `translate3d(0, ${hideOffset - v}px, 0)`;
+function measureDrawer() {
+  const panel = drawer.getBoundingClientRect();
+  const origin = trigger.getBoundingClientRect().top + pill.offsetTop + pill.offsetHeight / 2;
+  panelRadius = parseFloat(getComputedStyle(drawer).borderTopLeftRadius);
+  lift = Math.max(1, origin - (panel.top + panel.bottom) / 2);
+  travel = lift + (panel.height - pill.offsetHeight) / 2;
 }
 
-/* Voice takes priority.
-   composer.js exposes state in window.__composer.S.mode:
-   idle | pressing | recording | typing.
-   Only recording means the long-press took effect and audio is being captured —
-   then an upward swipe means "cancel voice" and must never pull the drawer out.
-   The pressing phase (< 180ms held) still allows the drawer gesture, or pulling
-   the panel up from the composer would be impossible. */
-function voiceRecording() {
-  const c = window.__composer;
-  return !!(c && c.S && c.S.mode === 'recording');
+// The stroke travels to the center first. Only the remaining distance
+// separates its two edges. The sheet itself never moves or scales.
+function paintDrawer(p) {
+  const distance = p * travel;
+  const rise = Math.min(distance, lift);
+  const split = Math.max(0, distance - lift);
+  const maxSplit = travel - lift;
+  const rounding = panelRadius * unit(split / Math.max(1, Math.min(panelRadius, maxSplit)));
+
+  pill.style.transform = `translate3d(0,${-rise}px,0)`;
+  pill.style.setProperty('--stretch', smooth(rise / lift));
+  pill.style.setProperty('--split', split + 'px');
+  pill.style.setProperty('--rounding', rounding + 'px');
+  trigger.classList.toggle('moving', p > 0 && p < 1);
+  trigger.classList.toggle('unfolded', p === 1);
+
+  drawer.style.setProperty('--cut', (maxSplit - split) + 'px');
+  drawer.style.setProperty('--side-cut', (panelRadius - rounding) + 'px');
+  drawer.style.setProperty('--paper', smooth(split / 10));
+  drawer.style.setProperty('--shade', smooth((maxSplit - split) / 24));
+  drawer.classList.toggle('unrolling', split > 0 && (p < 1 || !dOpen));
+  drawer.classList.toggle('open', p === 1 && dOpen);
+  backdrop.style.visibility = p > 0 ? 'visible' : '';
+  backdrop.style.setProperty('--dim', smooth(p));
 }
 
-/* Abandon the current drawer gesture and reset, so a half-dragged card doesn't float */
-function abortPull() {
-  if (!pull) return;
-  pull.active = false;
-  pull = null;
-  drawer.classList.remove('dragging');
-  drawer.style.transform = '';
-  void drawer.offsetHeight;
-  if (!dOpen) {
-    drawer.classList.remove('open');
-    setClipOpen(false);
-    drawer.setAttribute('aria-hidden', 'true');
-    backdrop.classList.remove('show');
+// One continuous position for pressing, dragging, releasing and reversing.
+function advanceDrawer(now) {
+  frame = 0;
+  const dt = Math.max(0, Math.min(48, now - lastFrame));
+  lastFrame = now;
+  if (reducedMotion.matches) {
+    progress = goal;
+  } else if (settle) {
+    // Continue from the last painted position, even after a reversal.
+    const t = (now - settle.start) / settle.duration;
+    progress = t >= 1 ? goal : settle.from + (goal - settle.from) * smooth(t);
+  } else {
+    const step = (goal - progress) * (1 - Math.exp(-dt / 22));
+    const limit = dt / 165;
+    progress += Math.max(-limit, Math.min(limit, step));
+    if (Math.abs(goal - progress) < .001) progress = goal;
   }
-}
-
-function pullStart(x, y) {
-  if (isOpen()) return;
-  if (voiceRecording()) return;          /* recording: drawer doesn't take over */
-  pull = { y0: y, x0: x, dy: 0, lastT: performance.now(), v: 0, moved: false, active: true };
-}
-
-function pullMove(x, y) {
-  if (!pull || !pull.active || isOpen()) return;
-  /* Once recording starts (180ms hold), abandon the drawer gesture immediately */
-  if (voiceRecording()) { abortPull(); return; }
-  const dy = pull.y0 - y;                 // up is positive
-  const dx = Math.abs(x - pull.x0);
-  pull.dy = dy;
-  if (Math.abs(dy) > PULL_START_PX || dx > PULL_START_PX) pull.moved = true;
-
-  /* Velocity (for flick detection) */
-  const now = performance.now();
-  const dt = now - pull.lastT;
-  if (dt > 0) pull.v = (pull.v * 0.6) + ((dy - (pull.lastDy || 0)) / dt) * 0.4;
-  pull.lastT = now;
-  pull.lastDy = dy;
-
-  /* Only mostly-vertical swipes move the card */
-  if (dy > PULL_START_PX && dy > dx * 1.1) {
-    if (!pull.dragging) {
-      pull.dragging = true;
-      drawer.classList.add('dragging');
-      /* Drop .open; the inline transform drives position, or the CSS rule overrides the drag */
-      drawer.classList.remove('open');
-      backdrop.classList.add('show');
-      drawer.setAttribute('aria-hidden', 'false');
-    }
-    scheduleTransform(transformFor(dy));
-  }
-}
-
-function pullEnd() {
-  if (!pull) return {};
-  const { dy, v, dragging, moved } = pull;
-  pull.active = false;
-  pull = null;
-
-  drawer.classList.remove('dragging');
-  /* Clear the inline style then force one reflow so the CSS .open / default
-     rules take over at once; otherwise computed style can lag the actual render. */
-  drawer.style.transform = '';
-  void drawer.offsetHeight;
-
-  if (dragging) {
-    const h = drawerH();
-    const flicked = v > VELOCITY_FLICK && dy > h * FLICK_MIN_RATIO;
-    const shouldOpen = dy > h * OPEN_THRESHOLD || flicked;
-    if (shouldOpen) {
-      dOpen = true;
-      drawer.classList.add('open');
-      setClipOpen(true);
-      drawer.setAttribute('aria-hidden', 'false');
-      backdrop.classList.add('show');
-    } else {
-      dOpen = false;
-      drawer.classList.remove('open');
-      setClipOpen(false);
-      drawer.setAttribute('aria-hidden', 'true');
-      backdrop.classList.remove('show');
+  paintDrawer(progress);
+  // Only the user's drag can cross the threshold. Ignore layout repaints
+  // and latch once per gesture so a trembling finger cannot repeat the tick.
+  if (pull?.dragging && pull.touch && !pull.crossedCenter) {
+    const crossed = pull.opening ? progress * travel >= lift : progress * travel <= lift;
+    if (crossed) {
+      pull.crossedCenter = true;
+      drawerFeedback(8);
     }
   }
-  return { moved, dy };
+  if (progress !== goal) {
+    frame = requestAnimationFrame(advanceDrawer);
+  } else if (settle?.feedback) {
+    drawerFeedback(goal ? 16 : 12);
+  }
 }
 
-/* touch: capture phase, recording the start point before the veil preventDefaults */
-composerGesture?.addEventListener('touchstart', (e) => {
-  const t = e.touches[0];
-  if (t) pullStart(t.clientX, t.clientY);
-}, { passive: true, capture: true });
-composerGesture?.addEventListener('touchmove', (e) => {
-  const t = e.touches[0];
-  if (t) pullMove(t.clientX, t.clientY);
-}, { passive: true, capture: true });
-composerGesture?.addEventListener('touchend', (e) => {
-  const res = pullEnd();
-  /* If this really was a pull-up, tell the composer not to treat it as tap/long-press */
-  if (res && res.moved && res.dy > PULL_START_PX) {
-    window.__suppressNextTap?.();
-  }
-}, { passive: true, capture: true });
-composerGesture?.addEventListener('touchcancel', () => { pullEnd(); }, { passive: true, capture: true });
-
-/* Desktop: dragging the mouse up from the composer also pulls it out */
-composerGesture?.addEventListener('pointerdown', (e) => {
-  if (e.pointerType !== 'mouse') return;
-  pullStart(e.clientX, e.clientY);
-});
-composerGesture?.addEventListener('pointermove', (e) => {
-  if (e.pointerType !== 'mouse' || !pull) return;
-  pullMove(e.clientX, e.clientY);
-});
-composerGesture?.addEventListener('pointerup', (e) => {
-  if (e.pointerType !== 'mouse') return;
-  pullEnd();
-});
-
-backdrop.addEventListener('click', drawerClose);
-
-/* ── Swipe down to close: the whole drawer is a start zone (including the grip) ──
-   Previously only drawer-body was bound, leaving a gap between grip and content
-   where swiping did nothing. Now bound to .drawer, using scrollTop to decide
-   whether the content should scroll first. */
-let swipeDown = null;
-const drawerBody = document.querySelector('.drawer-body');
-
-drawer.addEventListener('touchstart', (e) => {
-  if (!isOpen()) return;
-  const t = e.touches[0];
-  swipeDown = {
-    y0: t.clientY, dy: 0, active: true,
-    lastT: performance.now(), lastDy: 0, v: 0, dragging: false,
+function moveDrawer(to, feedback = false) {
+  goal = unit(to);
+  settle = pull?.dragging ? null : {
+    feedback, from: progress,
+    start: performance.now(),
+    duration: 140 + 135 * Math.abs(goal - progress),
   };
-}, { passive: true });
-
-drawer.addEventListener('touchmove', (e) => {
-  if (!swipeDown || !swipeDown.active) return;
-  const t = e.touches[0];
-  const dy = t.clientY - swipeDown.y0;
-  const atTop = !drawerBody || drawerBody.scrollTop <= 0;
-
-  /* If content isn't at the top let it scroll first; take over closing at the top */
-  if (dy <= 0 || !atTop) {
-    if (swipeDown.dragging) {
-      swipeDown.dragging = false;
-      drawer.classList.remove('dragging');
-      drawer.style.transform = '';
-    }
-    return;
+  if (!frame) {
+    lastFrame = performance.now();
+    frame = requestAnimationFrame(advanceDrawer);
   }
-
-  swipeDown.dy = dy;
-  const now = performance.now();
-  const dt = now - swipeDown.lastT;
-  if (dt > 0) swipeDown.v = (swipeDown.v * 0.6) + ((dy - swipeDown.lastDy) / dt) * 0.4;
-  swipeDown.lastT = now;
-  swipeDown.lastDy = dy;
-
-  if (!swipeDown.dragging) {
-    swipeDown.dragging = true;
-    drawer.classList.add('dragging');
-    /* .open must be removed during a drag or its transform overrides the
-       inline style — finger moves, card doesn't. Inline transform drives it. */
-    drawer.classList.remove('open');
-  }
-  /* Dragging down = card moves down, reveal counts down from fully open */
-  const hideOffset = drawerH();
-  const visible = Math.max(0, hideOffset - dy);
-  scheduleTransform(transformFor(visible));
-}, { passive: true });
-
-function swipeDownEnd() {
-  if (!swipeDown) return;
-  const { dy, v, dragging } = swipeDown;
-  swipeDown.active = false;
-  swipeDown = null;
-
-  drawer.classList.remove('dragging');
-  drawer.style.transform = '';
-  void drawer.offsetHeight;
-
-  if (!dragging) return;
-  const h = drawerH();
-  const flicked = v > VELOCITY_FLICK && dy > h * FLICK_MIN_RATIO;
-  const shouldClose = dy > h * 0.24 || flicked;
-  if (shouldClose) drawerClose();
-  else drawerOpen();   /* not enough drag → snap back to open */
 }
 
-drawer.addEventListener('touchend', swipeDownEnd, { passive: true });
-drawer.addEventListener('touchcancel', swipeDownEnd, { passive: true });
+function settleDrawer(open, touch = false) {
+  const feedback = touch && open !== dOpen;
+  dOpen = open;
+  trigger.setAttribute('aria-expanded', String(open));
+  drawer.setAttribute('aria-hidden', String(!open));
+  backdrop.classList.toggle('show', open);
+  moveDrawer(open ? 1 : 0, feedback);
+}
+
+function voiceHoldActive() {
+  const mode = window.__composer?.S.mode;
+  return mode === 'preparing' || mode === 'recording';
+}
+
+function pullStart(point, opening, onHandle) {
+  if (pull || opening === dOpen || voiceHoldActive()) return;
+  pull = {
+    opening, onHandle, x: point.clientX, y: point.clientY,
+    touch: point.identifier !== undefined, crossedCenter: false,
+    start: progress, distance: 0, time: performance.now(), speed: 0, dragging: false,
+  };
+}
+
+function pullMove(point) {
+  if (!pull) return;
+  if (voiceHoldActive()) { pullEnd(true); return; }
+  const dy = (pull.y - point.clientY) * (pull.opening ? 1 : -1);
+  const dx = Math.abs(point.clientX - pull.x);
+  if (!pull.dragging) {
+    if (dy <= PULL_START_PX || dy <= dx * 1.1) return;
+    if (!pull.opening && drawerBody.scrollTop > 0) return;
+    if (pull.opening && !pull.onHandle) {
+      window.__suppressNextTap?.();
+    }
+    measureDrawer();
+    pull.dragging = true;
+  }
+
+  const now = performance.now();
+  const speed = (dy - pull.distance) / Math.max(1, now - pull.time);
+  pull.speed = .6 * pull.speed + .4 * speed;
+  pull.time = now;
+  pull.distance = dy;
+  const amount = Math.max(0, dy) / travel;
+  moveDrawer(pull.start + (pull.opening ? amount : -amount));
+}
+
+function pullEnd(cancelled = false) {
+  if (!pull) return;
+  const gesture = pull;
+  pull = null;
+  if (!gesture.dragging) return;
+  const fraction = gesture.distance / travel;
+  const flick = performance.now() - gesture.time < 100 && gesture.speed > .8 && fraction > .18;
+  const midpoint = gesture.opening ? lift : travel - lift;
+  const commit = !cancelled && (flick || gesture.distance >= midpoint);
+  settleDrawer(commit ? gesture.opening : !gesture.opening, gesture.touch);
+}
+
+// On iOS the field veil handles touch events, so observe them in capture
+// phase. Mouse drags need capture when the pointer leaves the narrow handle.
+function bindDrawerPull(zone, opening) {
+  const begin = (point, target) => {
+    const handle = trigger.contains(target);
+    if (opening && !handle && target.closest('button')) return;
+    pullStart(point, opening, handle);
+  };
+  const opts = { passive: true, capture: true };
+  zone.addEventListener('touchstart', e => {
+    if (e.touches.length === 1) begin(e.touches[0], e.target);
+    else pullEnd(true);
+  }, opts);
+  zone.addEventListener('touchmove', e => {
+    if (e.touches.length === 1) pullMove(e.touches[0]);
+  }, opts);
+  zone.addEventListener('touchend', () => pullEnd(), opts);
+  zone.addEventListener('touchcancel', () => pullEnd(true), opts);
+
+  zone.addEventListener('pointerdown', e => {
+    if (e.pointerType !== 'mouse' || e.button !== 0) return;
+    begin(e, e.target);
+    if (pull && (pull.onHandle || !opening)) e.target.setPointerCapture(e.pointerId);
+  }, true);
+  zone.addEventListener('pointermove', e => {
+    if (e.pointerType === 'mouse') pullMove(e);
+  }, true);
+  zone.addEventListener('pointerup', e => {
+    if (e.pointerType === 'mouse') pullEnd();
+  }, true);
+  zone.addEventListener('pointercancel', e => {
+    if (e.pointerType === 'mouse') pullEnd(true);
+  }, true);
+}
+
+bindDrawerPull($('#composerGesture'), true);
+bindDrawerPull(drawer, false);
+trigger.addEventListener('click', e => {
+  if (e.detail === 0 && !pull && !voiceHoldActive()) {
+    measureDrawer();
+    settleDrawer(!dOpen);
+  }
+});
+backdrop.addEventListener('click', e => {
+  const touch = e.pointerType === 'touch' || (!e.pointerType && e.detail > 0 && navigator.maxTouchPoints > 0);
+  settleDrawer(false, touch);
+});
+document.addEventListener('keydown', e => {
+  if (e.key === 'Escape' && dOpen) settleDrawer(false);
+});
+
+const drawerObserver = new ResizeObserver(() => {
+  if (progress || goal) {
+    measureDrawer();
+    paintDrawer(progress);
+  }
+});
+drawerObserver.observe(drawer);
+drawerObserver.observe(drawerClip);
 
 /* ───────────────────────── Image preview ───────────────────────── */
 /* Images returned by Hermes are shown here.
@@ -1032,7 +979,7 @@ async function pingLatency() {
        this number reflects whether/how fast the backend is alive, not the page RTT. */
     const data = await apiFetch('status');
     const rtt = performance.now() - t0;
-    const backend = data.hermes || {};
+    const backend = data.backend || data.hermes || {};
     if (backend.ok === false) {
       paintLatency(null);
       return;
@@ -1055,6 +1002,7 @@ document.addEventListener('visibilitychange', () => {
 window.__setLatency = paintLatency;
 
 /* ══════════ Session list (slides in from the left) ══════════ */
+const openChats = $('#openChats');
 const sessions = $('#sessions');
 const sessionsBackdrop = $('#sessionsBackdrop');
 const sessionsList = $('#sessionsList');
@@ -1066,6 +1014,8 @@ let sOpen = false;
    later messages continue it via --resume. A new chat starts as a draft and is
    bound to the Hermes session_id after the first reply. */
 
+let viewVersion = 0;
+let historySnapshot = null;
 let serverSessions = [];   // from /api/sessions
 let activeSid = null;      // current Hermes session id; null = new chat draft
 let activeBk = newBk();    // Hermes session key for the draft (aipanel-xxxx)
@@ -1115,7 +1065,7 @@ function renderSessions() {
     b.type = 'button';
     b.dataset.id = s.id;
     b.innerHTML = `<span class="si-text">${esc(s.title || '(Untitled)')}</span>`
-      + `<span class="si-time">${esc(relTime(s.at))}</span>`;
+      + `<span class="si-time">${esc([s.application && s.application !== 'default' ? s.application : '', relTime(s.at)].filter(Boolean).join(' · '))}</span>`;
     b.addEventListener('click', () => switchSession(s.id));
     sessionsList.appendChild(b);
   });
@@ -1126,7 +1076,7 @@ async function loadSessions() {
     const data = await apiFetch('sessions');
     serverSessions = data.sessions || [];
   } catch (e) {
-    serverSessions = [];
+    return;
   }
   renderSessions();
 }
@@ -1135,13 +1085,43 @@ function showWelcome() {
   msgList.innerHTML = '';
   addAI('What would you like to ask?', {
     title: 'Connected',
-    rows: [['Backend', 'Hermes'], ['Session', activeSid ? 'Resumed' : 'New']],
+    rows: [['Session', activeSid ? 'Resumed' : 'New']],
   });
 }
+
+function drawHistory(messages) {
+  messages.forEach((m) => {
+    if (m.role === 'user') addUser(m.text);
+    else addAI(m.text);
+  });
+}
+
+let refreshing = false;
+async function refreshApplications() {
+  if (document.hidden || refreshing || busy) return;
+  refreshing = true;
+  const view = viewVersion;
+  const id = activeSid;
+  try {
+    await loadSessions();
+    if (!id || view !== viewVersion || busy || !serverSessions.some(s => s.id === id && s.remote)) return;
+    const data = await apiFetch('history?id=' + encodeURIComponent(id));
+    const snapshot = JSON.stringify(data.messages);
+    if (view !== viewVersion || busy || id !== activeSid || snapshot === historySnapshot) return;
+    historySnapshot = snapshot;
+    msgList.innerHTML = '';
+    drawHistory(data.messages);
+  } catch { /* Retry on the next refresh. */ }
+  finally { refreshing = false; }
+}
+setInterval(refreshApplications, 8000);
 
 async function switchSession(id) {
   sessionsClose();
   if (id === activeSid) return;
+  window.__composer?.cancelVoiceWork();
+  const view = ++viewVersion;
+  historySnapshot = null;
   activeSid = id;
   renderSessions();
 
@@ -1152,22 +1132,25 @@ async function switchSession(id) {
   try {
     const data = await apiFetch('history?id=' + encodeURIComponent(id));
     tip.remove();
+    if (view !== viewVersion) return;
     const msgs = data.messages || [];
+    historySnapshot = JSON.stringify(msgs);
     if (!msgs.length) {
       addAI('This chat has no visible messages yet.');
       return;
     }
-    msgs.forEach((m) => {
-      if (m.role === 'user') addUser(m.text);
-      else addAI(m.text);
-    });
+    drawHistory(msgs);
   } catch (e) {
     tip.remove();
+    if (view !== viewVersion) return;
     addAI('Failed to load history: ' + (e.message || e));
   }
 }
 
 function newSession() {
+  viewVersion++;
+  historySnapshot = null;
+  window.__composer?.cancelVoiceWork();
   activeSid = null;
   activeBk = newBk();
   msgList.innerHTML = '';
@@ -1182,6 +1165,8 @@ function sessionsOpen() {
   /* Don't exit early with `if (sOpen) return`: during a drag bounce sOpen may
      already be true, yet the panel still has to be restored to the open position. */
   sOpen = true;
+  openChats.setAttribute('aria-expanded', 'true');
+  sessions.inert = false;
   sessions.style.transform = '';
   sessions.classList.remove('dragging');
   sessions.classList.add('open');
@@ -1191,6 +1176,9 @@ function sessionsOpen() {
 function sessionsClose() {
   /* Same as above: must really close even during a drag bounce */
   sOpen = false;
+  openChats.setAttribute('aria-expanded', 'false');
+  if (sessions.contains(document.activeElement)) openChats.focus({ preventScroll: true });
+  sessions.inert = true;
   sessions.style.transform = '';
   sessions.classList.remove('dragging');
   sessions.classList.remove('open');
@@ -1204,6 +1192,13 @@ function sessionsIsOpen() {
   return sOpen;
 }
 
+openChats.addEventListener('click', () => {
+  sessionsOpen();
+  $('#btnNewChat').focus({ preventScroll: true });
+});
+document.addEventListener('keydown', (e) => {
+  if (e.key === 'Escape' && sessionsIsOpen()) sessionsClose();
+});
 $('#btnNewChat')?.addEventListener('click', newSession);
 
 /* Sign out: invalidate the session server-side, then return to login.
@@ -1387,17 +1382,17 @@ renderSessions();
 /* ───────────────────────── Init ───────────────────────── */
 /* No made-up data at startup: read /api/status and show the real backend state. */
 async function seed() {
-  let rows = [['Backend', 'Checking'], ['Hermes', 'Checking'], ['Session', 'Established']];
+  let rows = [['Backend', 'Checking'], ['Handler', 'Checking'], ['Session', 'Established']];
   try {
     const data = await apiFetch('status');
-    const h = data.hermes || {};
+    const h = data.backend || data.hermes || {};
     rows = [
       ['Backend', 'Connected'],
-      ['Hermes', h.ok ? (h.version || 'Online') : 'Offline'],
+      [h.name || 'Handler', h.ok ? (h.version || 'Ready') : 'Offline'],
       ['Response', (h.ms || 0) + ' ms'],
     ];
   } catch (e) {
-    rows = [['Backend', 'Disconnected'], ['Hermes', 'Unknown'], ['Session', 'Established']];
+    rows = [['Backend', 'Disconnected'], ['Handler', 'Unknown'], ['Session', 'Established']];
   }
   addAI('Muscovado is ready. Type a message, or hold the input bar to speak.', {
     title: 'System status',
@@ -1442,6 +1437,8 @@ const isInputZone = (el) => !!(el && el.closest && el.closest('#inputBar'));
 
 document.addEventListener('touchstart', (e) => {
   const t = e.target;
+  // Cancelling touchstart also suppresses the native button click in Safari.
+  if (t.closest('button') || t === backdrop) return;
   /* Composer: let the whole area through, or short taps can't raise the keyboard */
   if (isInputZone(t)) return;
   /* Scrollable containers: let through, or they can't scroll */

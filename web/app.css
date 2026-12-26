@@ -30,6 +30,11 @@
   --safe-t: env(safe-area-inset-top, 0px);
   --safe-l: env(safe-area-inset-left, 0px);
   --safe-r: env(safe-area-inset-right, 0px);
+
+  /* The pull-up panel and input bar share their outer edges and corners. */
+  --composer-inset-left: calc(12px + var(--safe-l));
+  --composer-inset-right: calc(12px + var(--safe-r));
+  --composer-radius: 26px;
 }
 
 * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
@@ -133,6 +138,8 @@ body {
 /* Background must match the edge Safari base; hierarchy comes from cards, bubbles and status dots. */
 .aurora { display: none; }
 
+/* A translated panel can still cast a shadow into the viewport. Both panels
+   drop the shadow on close and hide after their slide transition finishes. */
 /* ========== Session list (slides in from the left) ========== */
 /* Note (iOS Safari 26+): Safari scans position:fixed/sticky elements near the viewport edge,
    reads their background-color and backdrop-filter to tint the bottom address bar,
@@ -176,14 +183,19 @@ body {
   -webkit-touch-callout: none;
   border-right: 1px solid rgba(255,255,255,.08);
   border-radius: 0 22px 22px 0;
-  box-shadow: 18px 0 56px rgba(0,0,0,.62);
+  visibility: hidden;
   transform: translate3d(-100%, 0, 0);
-  transition: transform .32s cubic-bezier(.22,.9,.25,1);
+  transition: transform .32s cubic-bezier(.22,.9,.25,1), visibility 0s linear .32s;
   will-change: transform;
   /* Do not use none: none also disables native vertical scrolling for children,
      and the list stops scrolling once there are many sessions.
      pan-y lets the browser scroll the list vertically while horizontal gestures still reach the JS drag-to-dismiss. */
   touch-action: pan-y;
+}
+.sessions.open, .sessions.dragging {
+  visibility: visible;
+  transition-delay: 0s;
+  box-shadow: 18px 0 56px rgba(0,0,0,.62);
 }
 .sessions.open { transform: translate3d(0, 0, 0); }
 .sessions.dragging { transition: none; }
@@ -316,19 +328,6 @@ body {
 .app.kb-open {
   transition: height .18s ease-out;
 }
-/* The keyboard covers the bottom, so safe-area padding is pointless; drop it and keep the input bar closer to the keyboard */
-.app.kb-open .composer {
-  position: relative;
-  /* Side insets: in landscape the notch / rounded corners are on the sides, so the input is not clipped */
-  padding: 0 calc(12px + var(--safe-r)) calc(10px + var(--safe-b)) calc(12px + var(--safe-l));
-  /* Must be fully transparent; no gradient at all.
-     This once used var(--bg) as a 1 -> 0 alpha 'same-color fade', assuming identical values meant no difference,
-     but iOS Safari expands color-mix() into a standalone color(srgb ... / .55) value,
-     so the gradient's middle differed visibly from the base and the bottom color band came back.
-     The page base must be spatially uniform -- Safari samples a single color for the bottom bar. */
-  background: transparent;
-}
-
 
 /* ========== Top ========== */
 .topbar {
@@ -339,7 +338,8 @@ body {
   padding-left: calc(16px + var(--safe-l));
   padding-right: calc(16px + var(--safe-r));
   min-height: 52px;
-  z-index: 5;
+  /* Keep the logo tappable where the edge swipe surface overlaps it. */
+  z-index: 46;
 }
 /* Fades in as the conversation scrolls up, so text does not run into the title bar.
    Note: this mask must appear only when content has actually scrolled beneath it,
@@ -357,6 +357,21 @@ body {
   opacity: 1;
 }
 .brand { display: flex; align-items: center; gap: 9px; }
+.open-chats {
+  display: grid;
+  place-items: center;
+  width: 44px;
+  height: 44px;
+  margin: -5px -11px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  cursor: pointer;
+  touch-action: manipulation;
+}
+.open-chats:focus-visible { outline: 2px solid var(--cyan); outline-offset: -5px; }
+.open-chats:active .logo-orb { opacity: .7; }
 .logo-orb {
   width: 22px; height: 22px; border-radius: 50%;
   background: conic-gradient(from 210deg, var(--cyan), var(--violet), var(--cyan));
@@ -364,12 +379,12 @@ body {
   animation: orbSpin 9s linear infinite;
 }
 @keyframes orbSpin { to { transform: rotate(360deg); } }
-.brand-name { font-size: 15.5px; font-weight: 600; letter-spacing: .2px; }
+.brand-name { line-height: 22px; font-size: 15.5px; font-weight: 600; letter-spacing: .2px; }
 
 /* -- Connection latency indicator: green / yellow / red -- */
 .brand-state {
   display: inline-flex; align-items: center; gap: 5px;
-  font-size: 10.5px; font-weight: 500;
+  font-size: 10.5px; line-height: 14px; font-weight: 500;
   padding: 2px 8px 2px 6px; border-radius: 20px;
   letter-spacing: .2px;
   font-variant-numeric: tabular-nums;
@@ -477,7 +492,7 @@ body {
 }
 .msg.user .bubble.voice::before {
   content: ""; display: inline-block;
-  width: 11px; height: 11px; margin-right: 7px;
+  width: 14px; height: 14px; margin-right: 6px; vertical-align: -2px;
   background: currentColor; opacity: .55;
   -webkit-mask: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'><path d='M12 15.5a3.5 3.5 0 0 0 3.5-3.5V5.5a3.5 3.5 0 1 0-7 0V12a3.5 3.5 0 0 0 3.5 3.5Z'/><path d='M5.5 11.5a6.5 6.5 0 0 0 13 0' fill='none' stroke='black' stroke-width='2'/></svg>") center/contain no-repeat;
           mask: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'><path d='M12 15.5a3.5 3.5 0 0 0 3.5-3.5V5.5a3.5 3.5 0 1 0-7 0V12a3.5 3.5 0 0 0 3.5 3.5Z'/><path d='M5.5 11.5a6.5 6.5 0 0 0 13 0' fill='none' stroke='black' stroke-width='2'/></svg>") center/contain no-repeat;
@@ -490,7 +505,7 @@ body {
   background: conic-gradient(from 160deg, rgba(56,232,208,.22), rgba(139,125,255,.28), rgba(56,232,208,.22));
   border: 1px solid rgba(255,255,255,.12);
   display: grid; place-items: center;
-  margin-top: 2px;
+  margin-top: 1px;
 }
 .avatar::after {
   content: ""; width: 9px; height: 9px; border-radius: 50%;
@@ -681,13 +696,13 @@ body {
 .ic-mono { font-family: "SF Mono", ui-monospace, Menlo, monospace; font-size: 12px; color: var(--text-2); }
 
 /* Typing indicator */
+#typingMsg .bubble { display: flex; align-items: center; min-height: 28px; padding-top: 0; }
 .typing { display: inline-flex; gap: 4px; align-items: center; padding: 6px 0; }
 .typing-note {
   margin-left: 9px;
   font-size: 11.5px;
   color: var(--text-3);
   letter-spacing: .2px;
-  vertical-align: 2px;
 }
 .typing-note b {
   font-weight: 600;
@@ -709,20 +724,14 @@ body {
    Hermes may be calling several tools before it emits its first character; previously only a spinner showed.
    This is a 28px-tall strip: status dot + current activity + elapsed time + expand chevron.
    It collapses when the answer starts, leaving 'Thought N.Ns', tappable to expand the steps. */
-.thinking {
-  flex-direction: column;
-  align-items: stretch;
-  gap: 0;
+.msg.ai.thinking {
+  display: grid;
+  grid-template-columns: 26px minmax(0, 1fr);
+  align-items: center;
+  gap: 0 9px;
 }
-/* The root node is div.msg.ai.thinking (horizontal flex); avatar and thinking strip are its two children.
-   The avatar moves into the first row and the thinking strip takes the remaining width. */
-.thinking > .avatar { order: 0; }
-.thinking > .think-bar { order: 1; flex: 1 1 auto; min-width: 0; }
-.thinking > .think-steps { order: 2; }
-/* Strip and avatar share one row, so wrapping the first two children in a layer is awkward;
-   use flex-wrap directly: avatar and strip stay on one row, steps wrap to fill the line. */
-.thinking { flex-wrap: wrap; }
-.thinking > .think-steps { flex: 0 0 100%; margin-left: 0; padding-left: 10px; }
+.thinking > .avatar { margin-top: 0; }
+.thinking > .think-steps { grid-column: 2; }
 .think-bar {
   display: flex; align-items: center; gap: 8px;
   height: 28px;
@@ -807,7 +816,7 @@ body {
 .composer {
   position: relative;
   /* Side insets: in landscape the notch / rounded corners are on the sides, so the input is not clipped */
-  padding: 0 calc(12px + var(--safe-r)) calc(10px + var(--safe-b)) calc(12px + var(--safe-l));
+  padding: 0 var(--composer-inset-right) calc(10px + var(--safe-b)) var(--composer-inset-left);
   /* Must be fully transparent; no gradient at all.
      This once used var(--bg) as a 1 -> 0 alpha 'same-color fade', assuming identical values meant no difference,
      but iOS Safari expands color-mix() into a standalone color(srgb ... / .55) value,
@@ -816,36 +825,89 @@ body {
   background: transparent;
 }
 
-/* Pull handle */
+.voice-review {
+  display: flex; flex-wrap: wrap; align-items: center; justify-content: center;
+  font-size: 12px; text-align: center; color: var(--text);
+}
+.voice-review button { font: inherit; cursor: pointer; background: transparent; border: 0; color: var(--cyan); padding: 6px; }
+
+/* The handle stays centered on the input's straight edge, then splits into
+   the two moving edges of the preview. Its touch target stays in place. */
 .drawer-trigger {
+  position: relative;
+  z-index: 61;
   display: flex; justify-content: center; align-items: center;
-  padding: 2px 0 9px;
+  width: 100%; padding: 2px 0 9px;
+  border: 0; background: transparent; appearance: none;
   cursor: grab; touch-action: none;
+  -webkit-touch-callout: none;
+  user-select: none;
 }
+.drawer-trigger::before { content: ""; position: absolute; inset: -9px 0 0; }
+.drawer-trigger[aria-expanded="true"] { pointer-events: none; }
 .dt-pill {
-  width: 40px; height: 4px; border-radius: 4px;
-  background: rgba(255,255,255,.20);
-  transition: .22s;
+  --rest-width: 40px;
+  position: relative;
+  pointer-events: none;
+  height: 4px;
+  /* Finish stretching at the tangency points. The rounded ends then
+     grow out to the input's full width as the two edges separate. */
+  width: calc(var(--rest-width) + (100% - var(--rest-width) - 2 * var(--composer-radius))
+         * var(--stretch, 0) + 2 * var(--rounding, 0px));
+  color: rgba(255,255,255,.20);
+  transition: color .1s ease;
 }
-.drawer-trigger:active .dt-pill { background: var(--cyan); width: 52px; box-shadow: 0 0 12px rgba(56,232,208,.6); }
-/* Handle stays lit when there are new images, hinting "swipe up to view" */
-.drawer-trigger.has-image .dt-pill {
-  background: var(--cyan);
-  width: 46px;
-  box-shadow: 0 0 14px rgba(56,232,208,.75);
+/* One continuous outline, from the collapsed 4px bar to the open frame. */
+.dt-pill::before {
+  content: ""; position: absolute;
+  inset: calc(0px - var(--split, 0px)) 0;
+  border: 2px solid currentColor;
+  border-radius: var(--composer-radius);
+}
+.drawer-trigger.moving { cursor: grabbing; }
+.drawer-trigger.moving .dt-pill { color: rgba(176,219,225,.58); }
+.drawer-trigger.has-image .dt-pill { --rest-width: 46px; color: var(--cyan); }
+.drawer-trigger.has-image:not(.moving):not(.unfolded) .dt-pill {
   animation: pillPulse 2.2s ease-in-out infinite;
+}
+.drawer-trigger.has-image:not(.moving):not(.unfolded) .dt-pill::before {
+  box-shadow: 0 0 14px rgba(56,232,208,.75);
+}
+.drawer-trigger.unfolded .dt-pill {
+  color: rgba(255,255,255,.09);
+  transition: color .16s ease;
+}
+.drawer-trigger.unfolded .dt-pill::before {
+  border-width: 1px;
+  transition: border-width 0s .14s;
+}
+/* On phones without vibration, briefly outline the same moving edge. */
+@media (prefers-reduced-motion: no-preference) {
+  .dt-pill.feedback::before { animation: drawerFeedback .14s ease-out; }
+}
+@keyframes drawerFeedback {
+  0%, 100% { box-shadow: 0 0 0 0 transparent; }
+  30% { box-shadow: 0 0 0 3px rgba(176,219,225,.17); }
 }
 @keyframes pillPulse {
   0%, 100% { opacity: 1; }
   50%      { opacity: .5; }
 }
+@media (prefers-reduced-motion: reduce) {
+  .drawer-trigger.has-image:not(.moving):not(.unfolded) .dt-pill,
+  .drawer-trigger .dt-pill, .drawer-trigger.unfolded .dt-pill,
+  .drawer-trigger.unfolded .dt-pill::before {
+    transition: none;
+    animation: none;
+  }
+}
 
 .input-bar {
-  /* gap set to zero: with a gap, the input loses 8px when the send button collapses and the placeholder shifts left.
-     The spacing comes from .has-text .send-btn margin-left instead. */
+  --action-size: 38px;
+  --action-gap: 4px;
   display: flex; align-items: flex-end; gap: 0;
   padding: 6px 6px 6px 6px;
-  border-radius: 26px;
+  border-radius: var(--composer-radius);
   /* Fully transparent: no background or shadow at all.
      It used to paint var(--bg), same as body, supposedly invisible,
      but whenever this band is not strictly pure --bg (residual alpha from the aurora gradient),
@@ -858,17 +920,16 @@ body {
      At rest, this 32px downward shadow lands on the solid area below
      and presses a slightly darker band between the input bar bottom and the screen edge --
      exactly the source of the 'two close colors at the bottom'. */
-  transition: border-color .22s, box-shadow .22s, background .22s, padding-left .2s;
+  transition: border-color .22s, box-shadow .22s, background .22s;
 }
 /* Unfocused (at rest): no shadow; the bottom stays the same solid color as the rest of the screen */
 .input-bar:not(.focused):not(.recording) {
   /* Top highlight removed too: it presses a brighter narrow band inside the field, another way the rectangle shows */
   box-shadow: none;
 }
-/* When the send button appears it takes right-hand space (38px + 8px gap), shifting the center point left.
-   Add equal whitespace on the left so the text stays horizontally centered in the whole input bar. */
+/* Mirror the two right-hand controls so text stays centered in the bar. */
 .input-bar.has-text {
-  padding-left: 52px;   /* 6 base + 38 button + 8 gap */
+  padding-left: calc(6px + 2 * var(--action-size) + var(--action-gap));
 }
 .input-bar.focused {
   border-color: rgba(56,232,208,.38);
@@ -877,39 +938,38 @@ body {
   box-shadow: 0 0 0 3px rgba(56,232,208,.09);
 }
 
-.send-btn {
-  flex: 0 0 auto;
-  width: 38px; height: 38px; border-radius: 50%;
-  border: 1px solid var(--line);
-  background: var(--surface-2);
-  color: var(--text-2);
-  display: grid; place-items: center;
+#clearDraft, .send-btn {
+  flex: none;
+  width: var(--action-size);
+  height: var(--action-size);
+  padding: 0;
+  border-radius: 50%;
   cursor: pointer;
-  transition: transform .16s, background .2s, color .2s, border-color .2s;
-  touch-action: none;
-  position: relative;
+  touch-action: manipulation;
 }
-.send-btn svg {
+#clearDraft {
+  background: transparent;
+  border: 0;
+  color: var(--text-2);
+}
+#clearDraft:not([hidden]), .input-bar.has-text .send-btn {
+  display: grid;
+  place-items: center;
+}
+.send-btn {
+  display: none;
+  margin-left: var(--action-gap);
+  background: rgba(56,232,208,.13);
+  border: 1px solid rgba(56,232,208,.26);
+  color: var(--cyan);
+  transition: transform .16s, background .2s, color .2s;
+}
+.send-btn:disabled { opacity: .5; }
+#clearDraft svg, .send-btn svg {
   width: 18px; height: 18px; fill: none; stroke: currentColor;
   stroke-width: 1.9; stroke-linecap: round; stroke-linejoin: round;
-  position: absolute; transition: opacity .16s, transform .2s;
 }
-.send-btn:active { transform: scale(.92); }
-
-.send-btn {
-  background: rgba(56,232,208,.13);
-  border-color: rgba(56,232,208,.26);
-  color: var(--cyan);
-  /* The collapsed state must truly be 0 wide: with width:0 alone, padding (1px 6px) and border (1px)
-     still add up to 14px, plus the flex gap 8px -- the input loses its right side and the placeholder
-     shifts left overall (measured 7px). Zero out padding/border/margin together. */
-  opacity: 0; transform: scale(.7); width: 0; padding: 0; border-width: 0;
-  margin: 0; pointer-events: none;
-}
-.input-bar.has-text .send-btn {
-  opacity: 1; transform: scale(1); width: 38px; padding: 1px 6px; border-width: 1px;
-  margin-left: 8px; pointer-events: auto;
-}
+#clearDraft:active, .send-btn:active { transform: scale(.92); }
 
 .field-wrap {
   flex: 1 1 auto; position: relative; min-width: 0;
@@ -1066,97 +1126,79 @@ body {
 }
 .voice-hud.cancel .vh-hint { color: var(--rose); }
 
-/* ========== Pull-down panel ========== */
+/* ========== Pull-up panel ========== */
 /* As above: the fixed parent itself must be transparent, with the visual layer on an absolute child,
    otherwise Safari samples rgba(3,6,12,.55) to tint the bottom address bar. */
 .drawer-backdrop {
   position: fixed; inset: 0; z-index: 50;
   background: transparent;
-  opacity: 0; pointer-events: none;
-  transition: opacity .3s;
+  visibility: hidden; pointer-events: none;
 }
 .drawer-backdrop::before {
   content: ""; position: absolute; inset: 0;
-  display: none;
+  /* Fade the blur layer itself. Fading its parent isolates the backdrop. */
+  opacity: var(--dim, 0);
   background: rgba(3,6,12,.55);
   backdrop-filter: blur(2px);
   -webkit-backdrop-filter: blur(2px);
 }
-.drawer-backdrop.show::before { display: block; }
-.drawer-backdrop.show { opacity: 1; pointer-events: auto; }
+.drawer-backdrop.show { pointer-events: auto; }
 
 .drawer-clip {
-  /* The bottom edge sits exactly on the input area's top, so the drawer slides within it and anything exposed can only
-     'grow' from that edge -- no bleed past the input's sides, below it, or into the safe area.
-     This lets the closed drawer hide entirely outside the clip, without adding the input height to the transform
-     offset (the first portion of that motion would be invisible, looking like it pops out of the screen bottom). */
-  position: fixed; left: 0; right: 0; top: 0;
-  bottom: var(--composer-h, 84px);
-  overflow: hidden;
+  /* Anchor the panel to the grid row above the composer, even with a multiline draft. */
+  position: absolute; inset: 0;
+  grid-column: 1; grid-row: 1 / 3;
   z-index: 60;
-  pointer-events: none;      /* closed: must not block the page */
-}
-.drawer-clip.open { pointer-events: auto; }
-
-.drawer {
-  position: absolute;
-  left: 0; right: 0;
-  bottom: 0;
-  z-index: 60;
-  /* The clip layer defaults to pointer-events:none (otherwise it swallows touches across the whole page).
-     Declared auto here: when closed it is clipped by overflow:hidden and sits outside the visible area,
-     so hit testing never lands on it. */
-  pointer-events: auto;
-  /* Height is content-driven: the empty state is as tall as a 16:9 card, with images it hugs the image.
-     No longer a fixed 620px -- that always wrapped the card in a tall empty frame.
-     max-height catches portrait images / very long content, growing at most to the input area's top. */
-  height: auto;
-  max-height: 100%;
-  display: flex; flex-direction: column;
-  /* Keep itself transparent; background goes on ::before (absolute).
-     .drawer is fixed and bottom-anchored, so Safari would sample its background to tint the bottom address bar,
-     producing a second navy next to the page base. */
-  background: transparent;
-  border-radius: 20px;         /* equal corners, no longer 20 top / 14 bottom */
-  border: 1px solid rgba(255,255,255,.09);
-  box-shadow: 0 -14px 48px rgba(0,0,0,.58);
-  /* Use translate3d to stay on the GPU and avoid relayout during drag */
-  transform: translate3d(0, 100%, 0);
-  transition: transform .34s cubic-bezier(.22,.9,.25,1);
-  will-change: transform;
-  touch-action: none;
-  overflow: hidden;
-}
-.drawer::before {
-  content: ""; position: absolute; inset: 0; z-index: 0;
-  /* Also derived from --bg.
-     This used to be a #0e1728 -> #0a101c gradient, and .drawer is a bottom-anchored fixed element,
-     so Safari sampled #0a101c, only rgb(3,5,8) away from the page base, giving a second navy at the bottom.
-     Now it is same-source as the screen, so whichever layer is sampled is the same base color. */
-  /* A bottom-anchored fixed layer must be a solid color: Safari re-samples it after slide gestures,
-     and the preview drawer's gradient must not change the bottom toolbar color. */
-  background: var(--bg);
-  border-radius: inherit;
   pointer-events: none;
 }
-.drawer > * { position: relative; z-index: 1; }
-.drawer.open { transform: translate3d(0, 0, 0); }
-.drawer.dragging { transition: none; }
-
-.drawer-grip { display: flex; justify-content: center; padding: 9px 0 3px; cursor: grab; }
-.grip-bar { width: 40px; height: 4px; border-radius: 4px; background: rgba(255,255,255,.22); }
-
-.drawer-body { flex: 1 1 auto; overflow-y: auto; padding: 12px; scrollbar-width: none;
-               display: flex; flex-direction: column; min-height: 0; }
-
-/* Preview is the drawer's only content; it fills the remaining height directly */
-.drawer-body > .preview-stage {
-  /* No stretch: the stage shrinks to the image's actual size, then centers as a whole */
-  flex: 0 1 auto;
-  align-self: center;
-  margin: auto 0;
+.drawer.open { pointer-events: auto; }
+.drawer {
+  --drawer-inset: 13px;
+  position: absolute;
+  left: var(--composer-inset-left);
+  right: var(--composer-inset-right);
+  bottom: 0;
+  display: flex; flex-direction: column;
+  max-height: 100%;
+  border-radius: var(--composer-radius);
+  visibility: hidden;
+  touch-action: none;
+}
+.drawer.unrolling, .drawer.open { visibility: visible; }
+/* The frame follows the two edges. The content keeps its natural size,
+   with an identical rounded window revealing it from the middle. */
+.drawer::before {
+  content: "";
+  position: absolute;
+  inset: var(--cut, 0px) var(--side-cut, 0px);
+  background: var(--bg);
+  border-radius: inherit;
+  box-shadow: 0 -14px 48px rgba(0,0,0,.58);
+  opacity: var(--paper, 1);
+}
+.drawer-sheet {
+  position: relative;
+  flex: 1 1 auto; min-height: 0;
+  display: flex; flex-direction: column;
+  clip-path: inset(var(--cut, 0px) var(--side-cut, 0px) round var(--composer-radius));
+  opacity: var(--paper, 1);
+}
+.drawer.unrolling .drawer-sheet::after {
+  content: ""; position: absolute;
+  inset: var(--cut) var(--side-cut);
+  border-radius: var(--composer-radius);
+  box-shadow: inset 0 12px 13px -6px rgba(0,0,0,.62),
+              inset 0 -12px 13px -6px rgba(0,0,0,.62);
+  opacity: var(--shade);
+  pointer-events: none;
 }
 
+.drawer-body {
+  flex: 1 1 auto; min-height: 0;
+  display: flex; flex-direction: column;
+  padding: var(--drawer-inset);
+  overflow-y: auto; scrollbar-width: none;
+}
 .drawer-body::-webkit-scrollbar { display: none; }
 
 .panel { display: none; }
@@ -1268,16 +1310,12 @@ body {
 
 /* ========== Image preview ========== */
 .preview-stage {
-  /* With an image: the frame shrink-wraps the image itself, image edge = frame edge,
-     so there is no 'empty frame around the image' padding.
-     The empty state is overridden by .empty into a 16:9 card. */
+  /* Keep the frame concentric even when the image is narrow. */
   position: relative;
-  width: auto;
-  max-width: 100%;
-  max-height: 100%;
-  min-height: 0;
+  flex: 1 1 auto;
+  min-width: 0; min-height: 0;
   display: flex; align-items: center; justify-content: center;
-  border-radius: 14px;            /* equal corners */
+  border-radius: calc(var(--composer-radius) - var(--drawer-inset));
   background:
     linear-gradient(140deg, rgba(56,232,208,.045), rgba(139,125,255,.045)),
     rgba(255,255,255,.022);
@@ -1292,12 +1330,12 @@ body {
      and in testing this scaled the image up past the container (835px rendered inside a 472px container).
      max-* + auto keeps the image fully inside the frame at any aspect ratio, undistorted. */
   max-width: 100%;
-  /* 1:1 bounding box: side length = screen width minus equal left/right padding,
-     so portrait images do not burst the screen and landscape ones stay within that height. */
-  /* Take the smaller of two caps:
-     1) the 1:1 bounding box (screen width minus equal side padding)
-     2) the drawer's usable height (viewport - input area - handle and padding) */
-  max-height: min(calc(100vw - 26px), calc(100dvh - var(--composer-h, 84px) - 56px));
+  /* Allow for the inset and the preview's 1px border on each side. */
+  --preview-trim: calc(2 * (var(--drawer-inset) + 1px));
+  max-height: min(
+    calc(100vw - var(--composer-inset-left) - var(--composer-inset-right) - var(--preview-trim)),
+    calc(100dvh - var(--safe-t) - var(--composer-h, 84px) - var(--preview-trim))
+  );
   width: auto;
   height: auto;
   object-fit: contain;
@@ -1308,16 +1346,7 @@ body {
 }
 .preview-img.loaded { opacity: 1; transform: none; }
 
-.drawer-body > .preview-stage.empty {
-  /* Empty state: a 16:9 card, full width, equal rounded corners, vertically centered */
-  flex: 0 0 auto;
-  align-self: stretch;
-  width: auto;
-  aspect-ratio: 16 / 9;
-  height: auto;
-  min-height: 0;
-  margin: auto 0;
-}
+.preview-stage.empty { aspect-ratio: 16 / 9; }
 
 .preview-empty {
   /* Only centers the icon and text in the card; border/background are drawn by the stage itself */

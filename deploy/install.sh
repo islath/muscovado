@@ -13,7 +13,7 @@ UNIT_DIR="$HOME/.config/systemd/user"
 mkdir -p "$UNIT_DIR"
 
 # The repo directory may not be called muscovado; substitute the real path for %h/muscovado at install time.
-for name in muscovado muscovado-asr; do
+for name in muscovado muscovado-gateway muscovado-asr; do
     src="$REPO/deploy/$name.service"
     [ -f "$src" ] || continue
     sed "s|%h/muscovado|$REPO|g" "$src" > "$UNIT_DIR/$name.service"
@@ -26,7 +26,7 @@ if command -v loginctl >/dev/null 2>&1; then
 fi
 
 systemctl --user daemon-reload
-systemctl --user enable --now muscovado
+systemctl --user enable --now muscovado-gateway muscovado
 
 echo
 echo "Started. To check:"

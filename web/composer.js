@@ -25,7 +25,8 @@
     holdDelay: 180,     // hold duration before recording starts
     tapMaxMs: 320,      // anything longer than this is never a tap
     cancelPx: 64,       // swipe-up cancel threshold
-    mode: 'idle',       // idle | pressing | recording | typing
+    mode: 'idle',       // idle | pressing | preparing | recording | typing
+    pressId: 0,
     startX: 0,
     startY: 0,
     startAt: 0,
@@ -123,11 +124,75 @@
     return String(s).replace(/[&<>"']/g, (c) =>
       ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
   }
-  const defaultHint = () => 'Release to send · swipe up to cancel';
+  const defaultHint = () => 'Release to send · Swipe up to keep a draft';
+
+  const reviewStatus = document.getElementById('reviewStatus');
+  const restore = document.getElementById('restoreTranscript');
+  let version = 0;
+  let correction = null;
+  let transcript = '';
+  let voiceDraft = false;
+  const clearBtn = document.getElementById('clearDraft');
+
+  function cancelVoiceWork() {
+    version++;
+    if (correction) correction.abort();
+    correction = null;
+    transcript = '';
+    restore.hidden = true;
+    reviewStatus.textContent = '';
+    if (S.mode !== 'recording') hideHud();
+  }
+
+  function writeDraft(text) {
+    unlockField();
+    field.value = text;
+    updateField();
+  }
+
+  async function reviewTranscript(raw, enabled, ticket, sendAfter) {
+    writeDraft(raw);
+    voiceDraft = true;
+    if (!enabled) {
+      if (sendAfter) submit();
+      return;
+    }
+    reviewStatus.textContent = 'AI is proofreading…';
+    const controller = new AbortController();
+    correction = controller;
+    updateField();
+    let completed = false;
+    const timer = setTimeout(() => controller.abort(), 12000);
+    try {
+      const result = await window.__correctTranscript(raw, controller.signal);
+      if (ticket !== version || field.value !== raw) return;
+      if (typeof result.text !== 'string' || !result.text.trim()) throw new Error();
+      writeDraft(result.text);
+      transcript = raw;
+      restore.hidden = result.text === raw;
+      reviewStatus.textContent = 'AI proofreading complete';
+      completed = true;
+    } catch {
+      if (ticket === version) reviewStatus.textContent = 'Proofreading failed. Original transcript kept.';
+    } finally {
+      clearTimeout(timer);
+      if (correction === controller) {
+        correction = null;
+        updateField();
+      }
+    }
+    if (completed && sendAfter && ticket === version) submit();
+  }
+
+  restore.addEventListener('click', () => {
+    writeDraft(transcript);
+    cancelVoiceWork();
+  });
 
   /* ── Start recording ───────────────────────────────── */
   function beginVoice() {
-    if (S.mode === 'recording') return;
+    clearDraft();
+    clearTimeout(S.flashTimer);
     S.mode = 'recording';
     S.cancelArmed = false;
 
@@ -140,9 +205,10 @@
     showHud();
     setHudText('Listening…', true);
     if (hudHint) hudHint.textContent = defaultHint();
-    if (navigator.vibrate) navigator.vibrate(12);
+    window.vibratePhone?.(12);
 
-    startServer();
+    pcmChunks = [];
+    capturing = true;
   }
 
 
@@ -171,73 +237,75 @@
     return !!(micStream && micStream.getAudioTracks().some((t) => t.readyState === 'live'));
   }
 
-  function releaseMic() {
-    capturing = false;
-    pcmChunks = [];
+  function disconnectGraph() {
     if (srcNode) { try { srcNode.disconnect(); } catch (e) { /* already disconnected */ } srcNode = null; }
     if (procNode) { try { procNode.disconnect(); } catch (e) { /* already disconnected */ } procNode = null; }
     if (sinkNode) { try { sinkNode.disconnect(); } catch (e) { /* already disconnected */ } sinkNode = null; }
-    if (micStream) {
-      try { micStream.getTracks().forEach((t) => t.stop()); } catch (e) { /* already released */ }
-      micStream = null;
-    }
     if (audioCtx) {
       try { audioCtx.close(); } catch (e) { /* already closed */ }
       audioCtx = null;
     }
   }
 
-  /* A always-open mic keeps the system recording indicator lit. Release it
-     after 5 minutes idle; the chain is rebuilt on the next press (permission
-     is already granted, so no prompt). */
   let idleTimer = null;
-  function scheduleMicRelease() {
+  let micRequest = null;
+  let micGranted = false;
+
+  function releaseMic() {
+    clearTimeout(idleTimer);
+    micRequest = null;
+    capturing = false;
+    pcmChunks = [];
+    disconnectGraph();
+    if (micStream) {
+      micStream.getTracks().forEach(track => track.stop());
+      micStream = null;
+    }
+  }
+
+  function scheduleMicRelease(delay = 5 * 60 * 1000) {
     clearTimeout(idleTimer);
     idleTimer = setTimeout(() => {
       if (!capturing) releaseMic();
-    }, 5 * 60 * 1000);
+    }, delay);
   }
 
-  window.addEventListener('pagehide', () => { clearTimeout(idleTimer); releaseMic(); });
+  window.addEventListener('pagehide', () => {
+    clearTimeout(S.holdTimer);
+    S.mode = 'idle';
+    bar.classList.remove('recording');
+    hideHud();
+    releaseMic();
+  });
 
-  /* ── Permission and audio graph are separate concerns ──
-     Permission: requested on page load (by design) so the prompt doesn't
-     appear only when the user holds to talk.
-     Graph: an AudioContext must be created inside the gesture that uses it.
-     Creating it on page load is judged gesture-less and stays suspended
-     permanently — even a resume() inside a later touch won't start it
-     (reproduced locally).
-     So we only grab the mic stream here and build the graph on press. */
+  // Request permission from a press on the composer.
+  function recordingHint() {
+    if (!window.isSecureContext) return 'Recording requires a trusted HTTPS connection.';
+    return 'Check microphone access in your browser settings.';
+  }
 
-  let permPromise = null;
-
-  function requestMic(quiet) {
-    if (micLive()) return Promise.resolve();
-    if (permPromise) return permPromise;
-    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
-      return Promise.reject(new Error('Recording is not supported in this browser'));
-    }
-    permPromise = navigator.mediaDevices.getUserMedia({
+  async function requestMic() {
+    const request = navigator.mediaDevices.getUserMedia({
       audio: {
         channelCount: 1,
         echoCancellation: true,
         noiseSuppression: true,
         autoGainControl: true,
       },
-    })
-      .then((stream) => { micStream = stream; })
-      .catch((err) => {
-        /* quiet: rejection on load is normal (iOS wants a gesture), stay silent */
-        if (!quiet) {
-          const name = (err && err.name) || '';
-          if (name === 'NotAllowedError') flashHud('Microphone denied — check permissions');
-          else if (name === 'NotFoundError') flashHud('No microphone available');
-          else flashHud('Microphone unavailable');
-        }
-        throw err;
-      })
-      .finally(() => { permPromise = null; });
-    return permPromise;
+    });
+    micRequest = request;
+    try {
+      const stream = await request;
+      // A permission prompt may outlive the page that requested it.
+      if (micRequest !== request) {
+        stream.getTracks().forEach(track => track.stop());
+        return;
+      }
+      micStream = stream;
+      micGranted = true;
+    } finally {
+      if (micRequest === request) micRequest = null;
+    }
   }
 
   /* Diagnostics: see at a glance which stage is stuck */
@@ -249,36 +317,13 @@
     samples: pcmChunks.reduce((n, c) => n + c.length, 0),
   });
 
-  /* Legacy alias kept for old call sites */
-  function primeMic(quiet) { return requestMic(quiet).catch(() => {}); }
-
-  /* Request the mic as soon as the page opens */
-  setTimeout(() => primeMic(true), 300);
-
   async function ensureCaptureChain() {
     const AC = window.AudioContext || window.webkitAudioContext;
     if (!AC) throw new Error('WebAudio is not supported in this browser');
 
     if (!audioCtx) audioCtx = new AC();
 
-    /* First make sure there is a live mic stream.
-       getUserMedia must be the first await in this function: awaiting
-       ctx.resume() first pushes the call outside the gesture and iOS rejects it. */
-    if (!micLive()) {
-      await requestMic(false);      // no prompt when already granted
-    }
-
-    /* Then make sure the graph is connected.
-       Never gate this on if (!micLive()): when the stream was already obtained
-       on load, micLive() is true on press, the graph is skipped, and the new
-       AudioContext is empty — onaudioprocess never fires and the UI reports
-       "no sound recorded" even though the user spoke. */
-    if (!srcNode || !procNode || !sinkNode) {
-      if (!micStream) throw new Error('No microphone stream');
-      if (srcNode) { try { srcNode.disconnect(); } catch (e) {} }
-      if (procNode) { try { procNode.disconnect(); } catch (e) {} }
-      if (sinkNode) { try { sinkNode.disconnect(); } catch (e) {} }
-
+    if (!srcNode) {
       srcNode = audioCtx.createMediaStreamSource(micStream);
       procNode = audioCtx.createScriptProcessor(4096, 1, 1);
       procNode.onaudioprocess = (e) => {
@@ -295,10 +340,7 @@
     }
 
 
-    /* Key: the context must be running on every recording.
-       After the load-time pre-request, a phone call, or lock screen it may be
-       suspended, and reusing a suspended context means onaudioprocess never
-       fires (empty audio). */
+    // A phone call or a screen lock can suspend a previously working context.
     if (audioCtx.state !== 'running') {
       try { await audioCtx.resume(); } catch (e) { /* detected and reported below */ }
     }
@@ -349,59 +391,80 @@
     return new Blob([buf], { type: 'audio/wav' });
   }
 
-  async function startServer() {
-    pcmChunks = [];
-    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
-      flashHud('Recording is not supported in this browser');
+  async function prepareVoice() {
+    S.mode = 'preparing';
+    if (S.asrMode === 'off') {
+      reviewStatus.textContent = recordingHint();
       return;
     }
-    try {
-      if (permPromise) await permPromise;     // reuse the in-flight request from load/press
-      let ctx = await ensureCaptureChain();
-      if (S.mode !== 'recording') return;   // finger released while waiting for permission
+    if (micRequest) return;
 
-      /* The context may still be suspended (just after a call, lock screen,
-         or created gesture-lessly on load). Rebuilding once inside the same
-         gesture usually fixes it — no need to make the user press again. */
-      if (!ctx || ctx.state !== 'running') {
+    const press = S.pressId;
+    const stillHeld = () => S.mode === 'preparing' && S.pressId === press;
+    // Decide before getUserMedia: permission can change while the dialog is open.
+    const permissionOnly = !micLive() && !micGranted;
+    try {
+      if (!micLive()) {
         releaseMic();
-        ctx = await ensureCaptureChain();
-        if (S.mode !== 'recording') return;
+        await requestMic();
+        if (!micLive()) return;
       }
-      if (!ctx || ctx.state !== 'running') {
-        flashHud('Mic not ready — press and hold again');
+      if (permissionOnly || !stillHeld()) {
+        // Keep the newly granted stream muted briefly for the user's next hold.
+        micStream.getAudioTracks().forEach(track => { track.enabled = false; });
+        scheduleMicRelease(30000);
+        if (permissionOnly && press === S.pressId) {
+          reviewStatus.textContent = 'Microphone ready. Hold again to speak.';
+        }
         return;
       }
-      capturing = true;
+
+      micStream.getAudioTracks().forEach(track => { track.enabled = true; });
+      scheduleMicRelease();
+      let ctx = await ensureCaptureChain();
+      if (!stillHeld()) return;
+      if (ctx.state !== 'running') {
+        disconnectGraph();
+        ctx = await ensureCaptureChain();
+        if (!stillHeld()) return;
+      }
+      if (ctx.state !== 'running') {
+        releaseMic();
+        reviewStatus.textContent = 'Microphone not ready. Hold again to speak.';
+        return;
+      }
+      beginVoice();
     } catch (err) {
-      const name = (err && err.name) || '';
-      let hint = 'Microphone unavailable';
-      if (name === 'NotAllowedError') hint = 'Microphone denied — check permissions';
-      else if (name === 'NotFoundError') hint = 'No microphone available';
-      flashHud(hint);
+      if (press !== S.pressId) return;
+      releaseMic();
+      if (err.name === 'NotAllowedError') {
+        micGranted = false;
+        reviewStatus.textContent = 'Allow microphone access in your browser settings.';
+      } else if (err.name === 'NotFoundError') {
+        reviewStatus.textContent = 'No microphone available.';
+      } else {
+        reviewStatus.textContent = 'Microphone unavailable. Try again.';
+      }
     }
   }
 
-  function finishServer(commit) {
+  function finishServer(action) {
     capturing = false;
     const chunks = pcmChunks;
     pcmChunks = [];
 
-    if (!commit) {
+    if (action === 'discard') {
+      scheduleMicRelease();
       hideHud();
       lockField();
-      if (navigator.vibrate) navigator.vibrate([8, 40, 8]);
+      window.vibratePhone?.([8, 40, 8]);
       return;
     }
     if (!chunks.length || !audioCtx) {
       hideHud();
       lockField();
-      /* On first use the permission dialog may not be answered yet — no
-         audio then is normal. Distinguish "not yet granted" from
-         "granted but capture failed". */
-      const noMic = !micLive();
-      releaseMic();                        // the chain may be dead — drop it and rebuild
-      flashHud(noMic ? 'Allow microphone access, then hold to speak again' : 'No audio captured — try again');
+      releaseMic();
+      flashHud('No audio captured — try again');
       return;
     }
 
@@ -432,7 +495,9 @@
 
     /* Show elapsed time so a stalled network looks like "waiting", not "frozen" */
     const t0 = Date.now();
+    const ticket = version;
     const ticker = setInterval(() => {
+      if (ticket !== version) return;
       const secs = ((Date.now() - t0) / 1000).toFixed(1);
       setHudText('Transcribing ' + secs + 's…', true);
     }, 200);
@@ -440,17 +505,19 @@
     (async () => {
       try {
         const data = await window.__transcribe(blob);
+        if (ticket !== version) return;
         const text = (data.text || '').trim();
         clearInterval(ticker);
         hideHud();
-        lockField();
-        if (text) doSend(text, true);
+        if (text) await reviewTranscript(text, data.correction_enabled, ticket, action === 'send');
         else flashHud("Didn't catch that — say it again");
       } catch (err) {
-        clearInterval(ticker);
+        if (ticket !== version) return;
         hideHud();
         lockField();
         flashHud((err && err.message) ? err.message : 'Recognition failed');
+      } finally {
+        clearInterval(ticker);
       }
     })();
   }
@@ -468,34 +535,31 @@
 
 
   /* ── Stop recording ────────────────────────────────── */
-  function endVoice(commit) {
+  function endVoice(action) {
     if (S.mode !== 'recording') return;
     S.mode = 'idle';
 
     bar.classList.remove('recording');
 
-    /* Audio gets uploaded, so keep the HUD until transcription returns */
-    if (S.asrMode !== 'off') {
-      finishServer(commit);
-      return;
-    }
-
-    /* Browser can't record: only show a hint, never send a fake message */
-    hideHud();
-    lockField();
-    flashHud('Recording is not supported here — please type instead');
+    finishServer(action);
   }
 
-  /* Capability probe: if the browser can record (WebAudio + getUserMedia +
-     secure context) use server ASR; otherwise voice is off and only typing
-     remains. No permission request here — requestMic handles that on load. */
-  function probeASR() {
+  // A permissions query is silent. Only a deliberate hold can request a stream.
+  async function probeASR() {
     const AC = window.AudioContext || window.webkitAudioContext;
-    if (window.isSecureContext && AC && AC.prototype.createScriptProcessor
-        && navigator.mediaDevices && navigator.mediaDevices.getUserMedia) {
-      S.asrMode = 'server';
-    } else {
+    if (!window.isSecureContext || !AC?.prototype.createScriptProcessor ||
+        !navigator.mediaDevices?.getUserMedia) {
       S.asrMode = 'off';
+      return;
+    }
+    try {
+      const status = await navigator.permissions.query({ name: 'microphone' });
+      micGranted = status.state === 'granted';
+      status.onchange = () => {
+        micGranted = status.state === 'granted';
+      };
+    } catch {
+      // Some browsers expose no microphone permission state. Learn it on first use.
     }
   }
 
@@ -525,12 +589,11 @@
     S.moved = false;
     S.mode = 'pressing';
 
-    /* The mic must be requested here, still inside the gesture — not in holdTimer */
-    primeMic();
+    S.pressId++;
 
     clearTimeout(S.holdTimer);
     S.holdTimer = setTimeout(() => {
-      if (S.mode === 'pressing' && !S.moved) beginVoice();
+      if (S.mode === 'pressing' && !S.moved) prepareVoice();
     }, S.holdDelay);
   }
 
@@ -546,8 +609,8 @@
       if (armed !== S.cancelArmed) {
         S.cancelArmed = armed;
         if (hud) hud.classList.toggle('cancel', armed);
-        if (hudHint) hudHint.textContent = armed ? 'Release to cancel' : defaultHint();
-        if (armed && navigator.vibrate) navigator.vibrate(6);
+        if (hudHint) hudHint.textContent = armed ? 'Release to keep a draft' : defaultHint();
+        if (armed) window.vibratePhone?.(6);
       }
     } else if (S.moved) {
       /* Any movement cancels the long-press timer. On a clear vertical
@@ -579,11 +642,13 @@
     S.moved = false;
 
     if (wasRecording) {
-      endVoice(!S.cancelArmed);
+      endVoice(S.cancelArmed ? 'draft' : 'send');
       return;
     }
 
+    const wasTapCandidate = S.mode === 'pressing';
     S.mode = 'idle';
+    if (!wasTapCandidate) return;
 
     /* Touch consumed by the drawer swipe: neither record nor show keyboard */
     if (suppressTap) return;
@@ -597,29 +662,32 @@
 
   /* Register: touch first (iOS), pointer as the desktop fallback */
   let usedTouch = false;
-  veil.addEventListener('touchstart', (e) => {
+  const fieldWrap = field.parentElement;
+  fieldWrap.addEventListener('touchstart', (e) => {
     usedTouch = true;
     e.preventDefault();
     onStart(e);
   }, { passive: false });
-  veil.addEventListener('touchmove', (e) => {
+  fieldWrap.addEventListener('touchmove', (e) => {
     e.preventDefault();
     onMove(e);
   }, { passive: false });
-  veil.addEventListener('touchend', (e) => {
+  fieldWrap.addEventListener('touchend', (e) => {
     e.preventDefault();          // stop the system from emitting a click / showing the keyboard on touchend
     onEnd(e);
   }, { passive: false });
-  veil.addEventListener('touchcancel', () => {
+  fieldWrap.addEventListener('touchcancel', () => {
     clearTimeout(S.holdTimer);
-    if (S.mode === 'recording') endVoice(false);
+    if (S.mode === 'recording') endVoice('discard');
     S.mode = 'idle';
     S.moved = false;
   }, { passive: false });
 
   bar.addEventListener('pointerdown', (e) => {
-    if (usedTouch || e.pointerType !== 'mouse') return;
+    if (e.target.closest('button') || usedTouch || e.pointerType !== 'mouse') return;
     if (e.button !== 0) return;
+    e.preventDefault();
+    bar.setPointerCapture(e.pointerId);
     onStart(e);
   });
   bar.addEventListener('pointermove', (e) => {
@@ -627,7 +695,7 @@
     onMove(e);
   });
   bar.addEventListener('pointerup', (e) => {
-    if (usedTouch || e.pointerType !== 'mouse') return;
+    if (usedTouch || e.pointerType !== 'mouse' || !bar.hasPointerCapture(e.pointerId)) return;
     onEnd(e);
   });
 
@@ -652,24 +720,38 @@
     });
   }
 
+  function clearDraft() {
+    cancelVoiceWork();
+    field.value = '';
+    voiceDraft = false;
+    updateField();
+    field.blur();
+    lockField();
+  }
+
+  clearBtn.addEventListener('click', clearDraft);
+
   function submit() {
     const v = field.value;
-    if (!v.trim()) return;
-    field.value = '';
+    if (correction || !v.trim()) return;
+    const fromVoice = voiceDraft;
+    clearDraft();
+    doSend(v, fromVoice);
+  }
+
+  function updateField() {
+    const has = field.value.trim().length > 0;
+    bar.classList.toggle('has-text', Boolean(field.value));
+    sendBtn.disabled = !has || Boolean(correction);
+    clearBtn.hidden = !field.value;
     field.style.height = 'auto';
-    bar.classList.remove('has-text');
-    sendBtn.disabled = true;
-    try { field.blur(); } catch (e) {}
-    lockField();
-    doSend(v, false);
+    field.style.height = Math.min(field.scrollHeight, 110) + 'px';
   }
 
   field.addEventListener('input', () => {
-    field.style.height = 'auto';
-    field.style.height = Math.min(field.scrollHeight, 110) + 'px';
-    const has = field.value.trim().length > 0;
-    bar.classList.toggle('has-text', has);
-    sendBtn.disabled = !has;
+    cancelVoiceWork();
+    if (!field.value) voiceDraft = false;
+    updateField();
   });
 
   field.addEventListener('keydown', (e) => {
@@ -786,5 +868,5 @@
   probeASR();
 
   /* Exposed externally (send is provided by app.js) */
-  window.__composer = { S, focusField, lockField, unlockField, submit, syncViewport };
+  window.__composer = { S, focusField, lockField, unlockField, submit, syncViewport, cancelVoiceWork };
 })();

@@ -103,10 +103,9 @@ def transcribe(raw: bytes) -> dict:
     try:
         rec = get_recognizer()
         stream = rec.create_stream()
-        stream.accept_waveform(SAMPLE_RATE, samples)
-        # Append 0.3s of silence at the end: Paraformer tends to drop the last
-        # characters of a truncated tail.
-        stream.accept_waveform(SAMPLE_RATE, np.zeros(int(SAMPLE_RATE * 0.3), dtype=np.float32))
+        # Offline streams accept one waveform; include tail padding in that call.
+        padded = np.pad(samples, (0, int(SAMPLE_RATE * 0.3)))
+        stream.accept_waveform(SAMPLE_RATE, padded)
         rec.decode_stream(stream)
         text = (stream.result.text or "").strip()
     finally:

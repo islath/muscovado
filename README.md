@@ -1,30 +1,104 @@
 # Muscovado
 
-**A mobile-first, general-purpose chat frontend** — voice input, text input,
-inline image display, conversation history. The backend is pluggable: the repo
-ships a reference implementation that drives
-[Hermes Agent](https://github.com/NousResearch/hermes-agent).
+Muscovado is a self-hosted JSON input/output service with a mobile chat
+interface. Connect a workflow, model or other program through an HTTP handler.
+The web service handles login, the conversation list and voice drafts. A separate
+application gateway handles message routing and application-specific history. The bundled Hermes
+integration also supports token streaming, tool activity and generated images.
 
-The frontend is not tied to any particular service. It speaks one simple
-contract: send a message, receive a streamed answer, display images.
+For a tested client example, adapter contracts and troubleshooting, see the [中文应用接入指南](docs/INTEGRATION.md).
 
+## Connect a handler
+
+Set these fields in `server/config.json` and restart the gateway:
+
+```json
+{"backend": "http", "handler_url": "http://127.0.0.1:9000/process"}
 ```
-┌──────────────┐
-│ Mobile       │
-│ browser      │   voice / text / images
-│  ┌────────┐  │          │
-│  │  chat  │  │          ▼
-│  └────────┘  │   NDJSON stream
-└──────┬───────┘
-       │
-       ▼
-┌──────────────────────────────────────┐
-│ Any backend (reference: server/)     │
-│  auth · history · streaming · images │
-└──────────────────┬───────────────────┘
-                   ▼
-             Hermes Agent / your model
+
+Muscovado POSTs `{"input": <JSON value>, "session_id": "..."}` to that URL.
+Return one JSON object containing an `output` field (up to 1 MiB for the full
+response). The value may be text, a number, a boolean, null, an array or an
+object. Implement business logic in any language. The handler receives the
+current input and a stable session ID and can use that ID for context.
+Completed turns are saved locally in SQLite, grouped by handler and session.
+
+New generated configurations select `echo`, a local round-trip handler for
+trying the service. Set `backend` to `hermes` for Hermes Agent. Existing
+configurations without a backend setting continue to select Hermes.
+
+## Application gateway
+
+The gateway is an independent process. Run `python3 server/gateway.py` alongside
+`python3 server/authd.py` for development. The systemd installer starts both.
+They communicate through a private Unix socket in `server/state/`. ASR and
+transcript correction run through the web service independently of the gateway.
+
+Keep the existing `backend` as the default for new conversations and existing
+session IDs. Add named applications in the same config, for example:
+
+```json
+{
+  "backend": "hermes",
+  "applications": {
+    "team": {"type": "app", "url": "http://127.0.0.1:9101"}
+  }
+}
 ```
+
+An app adapter implements three endpoints under its URL:
+
+| Request | Response |
+| --- | --- |
+| `GET /sessions` | `{"sessions":[{"id":"room-1","title":"Team","at":1700000000000}]}` (Unix milliseconds) |
+| `GET /history?id=room-1` | `{"messages":[{"role":"assistant","text":"Hello"}]}` in chronological order; use `user` for outgoing text |
+| `POST /send` with `{"session_id":"room-1","input":"Hello"}` | `{"accepted":true}` for asynchronous delivery, or `{"output":"Reply"}` |
+
+The gateway combines the lists and scopes each app's IDs. The browser polls
+for incoming conversations and messages while visible. Selecting a listed
+conversation routes replies back to its app. API clients can start a new
+conversation on a named connection by including `source` in the first POST.
+Platform credentials and platform-specific synchronization belong in the
+adapter. An external chat platform needs a matching adapter.
+
+## Voice correction
+
+Release to send the transcript, or swipe up before releasing to keep it as an editable draft. A new long press replaces the draft. To automatically
+proofread it there, configure a Chat Completions-compatible text model in
+`server/config.json` and restart Muscovado. For example, with a local model
+server, set `correction_url` to
+`http://127.0.0.1:8000/v1/chat/completions` and `correction_model` to its
+served model ID. For endpoints requiring a bearer token, supply
+`MUSCOVADO_CORRECTION_API_KEY` in the web service environment.
+
+Only transcript text goes to that endpoint. Automatic sending waits for successful
+correction. If correction fails, the original stays in the composer. The × button
+clears the draft and cancels pending correction.
+
+## Call the service
+
+After login, read `csrf` from `GET /api/session`. Send the session cookie, an
+allowed Origin and that token as `X-CSRF` on `POST /api/io`. For example:
+
+```json
+{"input":{"operation":"translate","text":"你好","language":"en"}}
+```
+
+The response is newline-delimited JSON. For a translation handler it could be:
+
+```jsonl
+{"type":"init","session_id":"aipanel-123abc"}
+{"type":"output","output":{"text":"Hello"}}
+{"type":"done","session_id":"aipanel-123abc"}
+```
+
+Include the returned `session_id` in the next request to continue. A failed
+handler emits a terminal `error` event with an `error` string. Requests accept
+up to 64 KiB of JSON. The Hermes adapter accepts text input up to 4000
+characters. The browser uses the compatible `/api/chat` endpoint and displays
+structured results as formatted JSON text. HTTP handlers return one complete
+result per request. For HTTP handlers, status reports gateway readiness;
+upstream errors are reported when a request runs.
 
 ---
 
@@ -75,7 +149,8 @@ send with the message → hand it to the model.
 The repo ships a complete, working Hermes backend:
 
 ```
-server/authd.py    auth + static files + streaming /api/chat + /api/asr proxy
+server/authd.py    auth + static files + gateway proxy + voice draft APIs
+server/gateway.py  application connections, session aggregation and routing
 server/asr_api.py  local speech recognition (sherpa-onnx Paraformer)
 ```
 
@@ -92,15 +167,18 @@ It also handles the parts that are annoying in production:
 
 ## Backend contract
 
-The frontend depends on these endpoints only. Implement them to plug in your
-own model.
+These are the browser-facing routes served by Muscovado. Application adapters
+implement the three routes in the [gateway contract](#application-gateway).
 
 | Endpoint | Description |
 |---|---|
+| `GET /api/status` | Default backend status and configured sources |
 | `GET /api/session` | Returns `{csrf}`; required on later writes |
 | `GET /api/sessions` | `{sessions:[{id,title,at}]}` |
 | `GET /api/history?id=<sid>` | `{messages:[{role,text}]}` |
 | `POST /api/chat` | Send a message, receive an **NDJSON stream** |
+| `POST /api/io` | JSON input and NDJSON result events |
+| `POST /api/asr/correct` | Correct a transcript draft with the configured model |
 | `POST /api/asr` | Raw audio bytes in, `{text}` out |
 | `GET /api/image?t=<token>` | Image bytes |
 
@@ -114,7 +192,7 @@ One JSON object per line from `POST /api/chat`:
 {"type":"answer_start"}                          // first token is coming
 {"type":"delta","text":"..."}                    // content chunk, repeatable
 {"type":"done","session_id":"...","images":[{"url":"api/image?t=..."}]}
-{"type":"error","message":"..."}
+{"type":"error","error":"..."}
 ```
 
 > **Terminate with chunked encoding** (or an explicit end marker) rather than
@@ -126,15 +204,15 @@ One JSON object per line from `POST /api/chat`:
 
 ## Quick start (reference backend)
 
-Requirements: **Hermes Agent installed** (`hermes chat` answers prompts),
-Python 3.10+, Linux.
+Requirements: Python 3.10+ and Linux for the systemd installer. Install Hermes
+Agent only if selecting the Hermes backend.
 
 ```bash
 git clone https://github.com/islath/muscovado.git ~/muscovado
 cd ~/muscovado
 
 python3 server/config_gen.py init     # generate config, edit paths to match yours
-vim server/config.json
+vim server/config.json                # for the local URL below: allowed_origins=["http://127.0.0.1:9120"], cookie_path="/", cookie_secure=false
 python3 server/set_password.py        # set the access password (interactive)
 bash deploy/install.sh                # install as a systemd user service
 

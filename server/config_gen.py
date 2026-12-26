@@ -26,6 +26,9 @@ BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 CONFIG_PATH = os.path.join(BASE_DIR, "config.json")
 
 TEMPLATE = {
+    "backend": "echo",  # echo, http, or hermes
+    "applications": {},  # named connections managed by gateway.py
+    "handler_url": "",  # http backend: JSON POST endpoint
     # Full public origin used for Origin/Referer checks.
     # Mounted under /ai/ behind a reverse proxy: use https://your-domain.
     # No domain: use http://IP:port
@@ -42,6 +45,8 @@ TEMPLATE = {
     "hermes_cwd": os.path.expanduser("~"),
     "hermes_path": os.path.expanduser("~/.local/bin") + ":/usr/local/bin:/usr/bin:/bin",
     # Local ASR service (leave empty if voice is not installed; the panel is then text-only)
+    "correction_url": "",  # full chat completions URL
+    "correction_model": "",
     "asr_api": "http://127.0.0.1:9131",
     # Directories allowed to serve images (whitelist; resolved paths are checked for traversal)
     "image_dirs": [
