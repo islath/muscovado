@@ -179,7 +179,12 @@ The server uses **chunked encoding** with an explicit final chunk, rather than "
 
 The frontend adds two more safeguards: on a `done` event it calls `cancel()` on the reader, and if no data arrives for 90 seconds it disconnects and appends "the answer may be incomplete" to the bubble.
 
-### Preview panel
+### Session panel
+
+- `server/panels.py` stores the latest JSON snapshot by application and local session ID. A cleared panel keeps its version. Hermes image references follow the same path as application updates.
+- The authenticated web client long polls only the active session. The gateway wakes waiting requests when a snapshot changes. The client discards late responses from older sessions or versions.
+- Application credentials authorize a single source to push snapshots. The web client submits only a button ID, session ID and version. The gateway claims the version before contacting the configured adapter, then applies its reply only if no newer push arrived. See [the panel contract](INTEGRATION.md) for examples.
+- The handle indicates empty, ready, running, new, confirmation and error states. Opening a new result marks it read after the sheet finishes opening and the image loads.
 
 - The handle grows with the drag until it reaches the center of the preview and spans the straight edge of the input bar. From there its outline opens symmetrically. The stroke keeps the handle color until the panel is fully open.
 - The preview uses the grid area above the composer. A rounded clip reveals the sheet at its natural size. Both opening and closing use the same progress value, including when the user reverses direction.
@@ -188,12 +193,9 @@ The frontend adds two more safeguards: on a `done` event it calls `cancel()` on 
 
 ### iOS background-colour consistency
 
-This took the most time of anything here. The conclusions:
-
-- **Exactly one layer of page background**: `html` transparent, `body` the only coloured layer, `.app` transparent. Safari picks a single colour to tint the bottom bar/toolbar, and any edge-adjacent element with a background will pollute it.
-- **No `theme-color`** (it no longer works on iOS 26+), and **no `apple-mobile-web-app-status-bar-style=black-translucent`** (26.1 layers on a dark scrim that cannot be turned off).
-- The glow is contained inside `.app` and faded to zero top and bottom by a `mask-image`, so it never touches the physical edges.
-- The composer has no background fill and no shadow, only a 1px border. It used to be filled with `var(--bg)`; it looks like the same colour, but the page in that band is tinted by the sidebar's shadow and is not exactly `--bg`, so the solid block read one shade darker and appeared as a rectangle.
+- `body` paints the page canvas in `--bg` (#070b14). The root, app, message feed and composer are transparent. Keep the safe areas free of extra fixed backgrounds and full-screen gradients.
+- The input field has a 1px outline and no fill or shadow. When messages scroll under the header, a mask fades the feed content without painting a gradient over the page.
+- Check the four edges against a blank area in the centre with the session list and preview closed. Repeat after opening and closing each panel. The open panels have their own backdrops.
 
 ---
 

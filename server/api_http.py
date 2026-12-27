@@ -6,6 +6,13 @@ import json
 class APIHandler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
 
+    def handle(self):
+        try:
+            super().handle()
+        except (ConnectionResetError, BrokenPipeError):
+            # A session switch aborts the long poll, including idle keep-alive reads.
+            self.close_connection = True
+
     def _headers(self, status: int, ctype: str, length: int, extra: dict | None = None) -> None:
         self.send_response(status)
         self.send_header("Content-Type", ctype)

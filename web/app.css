@@ -31,7 +31,7 @@
   --safe-l: env(safe-area-inset-left, 0px);
   --safe-r: env(safe-area-inset-right, 0px);
 
-  /* The pull-up panel and input bar share their outer edges and corners. */
+  /* The input bar, voice HUD and pull-up panel share their outer edges and corners. */
   --composer-inset-left: calc(12px + var(--safe-l));
   --composer-inset-right: calc(12px + var(--safe-r));
   --composer-radius: 26px;
@@ -52,94 +52,15 @@ html, body {
   touch-action: manipulation;
 }
 
-/* Bottom toolbar tinting (measured on real devices).
-   iOS Safari samples [body's background-color] to tint the bottom address bar / toolbar.
-   So body must be the only layer carrying a background color, and that color must exactly equal what the page shows.
-   Therefore:
-   - body paints solid --bg (the Safari sample source, also the perceived page base)
-   - html stays transparent; there is no second painted layer.
-     When both are painted, iOS compositing produces a 1-2 step difference between the body area and the
-     html-exposed area (measured: page rgb(6,7,14) vs toolbar rgb(8,11,20)); dropping one leaves no room for it.
-
-   Do not use background-attachment: fixed --
-   on iOS it paints against the 'initial viewport', so collapsing/expanding the address bar exposes a differently colored strip at the bottom. */
-html {
-  background-color: transparent;
-  background-image: none;
-  /* html/body both fill the viewport: body is the only painted layer,
-     so it must cover the whole visible area, otherwise the system default white/black shows. */
-  height: 100%;
-  min-height: 100%;
-}
+/* A transparent root lets the body paint the entire document canvas,
+   including the safe area. Avoid a second, fixed viewport-sized fill. */
+html { background: transparent; }
 body {
-  background-color: var(--bg);
-  background-image: none;
-  /* The top safe area is handled by body */
-  padding-top: var(--safe-t);
-  box-sizing: border-box;
-  min-height: 100%;
-}
-
-/* Edge-sampling base for iOS Safari.
-   Safari samples toolbar color from fixed elements / body near the viewport edges.
-   This is the only edge-touching fixed background: pure var(--bg), no gradient, no filter, no transparency,
-   beneath all content, so system areas and uncovered page areas are exactly the same color. */
-.safari-edge-base {
-  position: fixed;
-  inset: 0;
-  z-index: 0;
-  pointer-events: none;
   background: var(--bg);
+  padding-top: var(--safe-t);
 }
+.app, .feed, .composer, .input-bar { background: transparent; }
 
-/* Main chat background uses the same solid color as the Safari edge layer. */
-.app,
-.feed,
-.composer,
-.input-bar {
-  background-color: transparent;
-  background-image: none;
-}
-
-/* -- Background ambience light -----------------------------------------
-   Real-device constraint: iOS Safari uses body's background-color for the status bar and bottom bar,
-   and samples only [one] value. So the physical edge band of the page (top and bottom) must be uniform,
-   otherwise system areas mismatch part of the page and you see two near-identical dark shades.
-
-   But 'uniform edges' does not mean 'one dead color across the whole page'. Approach:
-   - body paints solid --bg (Safari's only sample source)
-   - ambience light is drawn only on the content layer, inset from the edges and masked to zero at the border,
-     so it [never reaches] the physical edge -- Safari sampling only ever sees --bg
-   - the glow is a large-radius, very low-opacity radial gradient: a little hue warmth, no brightness lift
-
-   It broke before because the glow was drawn on a full-screen fixed inset:0 layer that also covered the bottom,
-   tinting the sample point to rgb(6,7,14); now it is confined to the content area and the bottom 12% is fully zeroed. */
-.aurora {
-  position: absolute;
-  /* Covers only the upper-middle area: from just below the safe-area edge to 78% of page height,
-     leaving the bottom input-bar area untouched so Safari's sample point stays outside the glow. */
-  left: 0; right: 0;
-  top: 0;
-  height: 78%;
-  z-index: 0;
-  pointer-events: none;
-  overflow: hidden;
-  background-image:
-    radial-gradient(70% 42% at 24% 24%, rgba(56, 232, 208, .085), transparent 70%),
-    radial-gradient(64% 38% at 90% 50%, rgba(139, 125, 255, .075), transparent 70%),
-    radial-gradient(50% 26% at 50% 70%, rgba(56, 232, 208, .030), transparent 72%);
-  /* Fades to transparent at top and bottom: clears the notch sample zone above and the toolbar sample zone below */
-  -webkit-mask-image: linear-gradient(to bottom,
-    transparent 0%, #000 18%, #000 62%, transparent 100%);
-  mask-image: linear-gradient(to bottom,
-    transparent 0%, #000 18%, #000 62%, transparent 100%);
-}
-
-/* Background must match the edge Safari base; hierarchy comes from cards, bubbles and status dots. */
-.aurora { display: none; }
-
-/* A translated panel can still cast a shadow into the viewport. Both panels
-   drop the shadow on close and hide after their slide transition finishes. */
 /* ========== Session list (slides in from the left) ========== */
 /* Note (iOS Safari 26+): Safari scans position:fixed/sticky elements near the viewport edge,
    reads their background-color and backdrop-filter to tint the bottom address bar,
@@ -341,21 +262,6 @@ body {
   /* Keep the logo tappable where the edge swipe surface overlaps it. */
   z-index: 46;
 }
-/* Fades in as the conversation scrolls up, so text does not run into the title bar.
-   Note: this mask must appear only when content has actually scrolled beneath it,
-   otherwise it presses a horizontal dark band under the top bar, making the background look split in two.
-   Hidden by default; JS adds .scrolled to .topbar when it detects .feed scrolling. */
-.topbar::after {
-  content: "";
-  position: absolute; left: 0; right: 0; top: 100%;
-  height: 22px; pointer-events: none;
-  background: linear-gradient(to bottom, rgba(7,11,20,.92), rgba(7,11,20,0));
-  opacity: 0;
-  transition: opacity .2s;
-}
-.topbar.scrolled::after {
-  opacity: 1;
-}
 .brand { display: flex; align-items: center; gap: 9px; }
 .open-chats {
   display: grid;
@@ -375,7 +281,7 @@ body {
 .logo-orb {
   width: 22px; height: 22px; border-radius: 50%;
   background: conic-gradient(from 210deg, var(--cyan), var(--violet), var(--cyan));
-  box-shadow: 0 0 0 1px rgba(255,255,255,.10), 0 0 16px rgba(56,232,208,.45);
+  box-shadow: 0 0 0 1px rgba(255,255,255,.10), 0 0 10px rgba(56,232,208,.45);
   animation: orbSpin 9s linear infinite;
 }
 @keyframes orbSpin { to { transform: rotate(360deg); } }
@@ -452,10 +358,20 @@ body {
   background: transparent;
   padding: 4px 16px 10px;
   scrollbar-width: none;
+  /* Fade the messages themselves. A translucent gradient painted over the
+     page can shift even empty background pixels by one RGB level. */
+  --feed-fade: linear-gradient(to bottom, rgba(0,0,0,.08), #000 22px);
+  -webkit-mask: var(--feed-fade) 0 -22px / 100% calc(100% + 22px) no-repeat;
+  mask: var(--feed-fade) 0 -22px / 100% calc(100% + 22px) no-repeat;
+  transition: -webkit-mask-position .2s, mask-position .2s;
   /* Message area is not selectable: long-press does not raise the selection loupe */
   -webkit-user-select: none;
   user-select: none;
   -webkit-touch-callout: none;
+}
+.topbar.scrolled ~ .feed {
+  -webkit-mask-position: 0 0;
+  mask-position: 0 0;
 }
 .feed::-webkit-scrollbar { display: none; }
 
@@ -866,12 +782,28 @@ body {
 }
 .drawer-trigger.moving { cursor: grabbing; }
 .drawer-trigger.moving .dt-pill { color: rgba(176,219,225,.58); }
-.drawer-trigger.has-image .dt-pill { --rest-width: 46px; color: var(--cyan); }
-.drawer-trigger.has-image:not(.moving):not(.unfolded) .dt-pill {
-  animation: pillPulse 2.2s ease-in-out infinite;
+/* Status belongs to the handle, never to the expanding outline. */
+[data-state="ready"], [data-state="running"] { --panel-tone: var(--cyan); }
+[data-state="new"] { --panel-tone: var(--violet); }
+[data-state="confirm"] { --panel-tone: var(--amber); }
+[data-state="error"] { --panel-tone: var(--rose); }
+.drawer-trigger:not([data-state="empty"]):not(.moving):not(.unfolded) .dt-pill {
+  color: var(--panel-tone);
 }
-.drawer-trigger.has-image:not(.moving):not(.unfolded) .dt-pill::before {
-  box-shadow: 0 0 14px rgba(56,232,208,.75);
+.drawer-trigger:not([data-state="empty"]):not(.moving):not(.unfolded) .dt-pill::before {
+  box-shadow: 0 0 10px currentColor;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .drawer-trigger[data-state="running"]:not(.moving):not(.unfolded) .dt-pill {
+    animation: pillPulse 2.2s ease-in-out infinite;
+  }
+  .drawer-trigger[data-state="confirm"]:not(.moving):not(.unfolded) .dt-pill {
+    animation: pillAlert 1.6s ease-in-out infinite;
+  }
+}
+@keyframes pillAlert {
+  0%, 38%, 100% { opacity: 1; }
+  19% { opacity: .28; }
 }
 .drawer-trigger.unfolded .dt-pill {
   color: rgba(255,255,255,.09);
@@ -894,7 +826,6 @@ body {
   50%      { opacity: .5; }
 }
 @media (prefers-reduced-motion: reduce) {
-  .drawer-trigger.has-image:not(.moving):not(.unfolded) .dt-pill,
   .drawer-trigger .dt-pill, .drawer-trigger.unfolded .dt-pill,
   .drawer-trigger.unfolded .dt-pill::before {
     transition: none;
@@ -908,11 +839,7 @@ body {
   display: flex; align-items: flex-end; gap: 0;
   padding: 6px 6px 6px 6px;
   border-radius: var(--composer-radius);
-  /* Fully transparent: no background or shadow at all.
-     It used to paint var(--bg), same as body, supposedly invisible,
-     but whenever this band is not strictly pure --bg (residual alpha from the aurora gradient),
-     the solid fill reads slightly darker than its surroundings -- a faint dark rectangle.
-     Now only a 1px border outlines it, so pixels inside and outside are identical. */
+  /* The outline defines the field while the page supplies the fill. */
   background: transparent;
   border: 1px solid var(--line);
   box-shadow: none;
@@ -1073,35 +1000,44 @@ body {
 
 /* ========== Voice HUD ========== */
 .voice-hud {
-  position: fixed; left: 50%; bottom: calc(84px + var(--safe-b));
-  transform: translate(-50%, 14px) scale(.94);
+  position: fixed;
+  left: var(--composer-inset-left);
+  right: var(--composer-inset-right);
+  bottom: calc(84px + var(--safe-b));
+  transform: translateY(14px);
   z-index: 40;
-  width: min(340px, calc(100vw - 40px));
-  padding: 13px 18px 14px;
-  border-radius: 20px;
-  /* Itself transparent; background goes on ::before. voiceHud is fixed; though it sits far from the
-     bottom edge, Safari scans fixed elements near viewport edges to tint the toolbar -- handle it uniformly. */
-  background: transparent;
-  border: 1px solid rgba(56,232,208,.26);
-  box-shadow: 0 16px 48px rgba(0,0,0,.62), 0 0 0 1px rgba(255,255,255,.04);
+  padding: 14px 0 15px;
+  border-radius: var(--composer-radius);
   opacity: 0; pointer-events: none;
-  transition: opacity .2s, transform .26s cubic-bezier(.2,.8,.25,1), border-color .2s;
+  transition: opacity .2s, transform .26s cubic-bezier(.2,.8,.25,1);
   text-align: center;
 }
-.voice-hud::before {
-  content: ""; position: absolute; inset: 0; z-index: 0;
-  background: rgba(12,18,32,.90);
-  backdrop-filter: blur(26px) saturate(160%);
-  -webkit-backdrop-filter: blur(26px) saturate(160%);
-  border-radius: inherit;
+/* Only the background fades. The waveform and instructions stay sharp. */
+.voice-hud::before, .vh-wave::before {
+  content: ""; position: absolute;
+  -webkit-mask-image: var(--fade);
+  mask-image: var(--fade);
   pointer-events: none;
 }
-.voice-hud > * { position: relative; z-index: 1; }
-.voice-hud.show { opacity: 1; transform: translate(-50%, 0) scale(1); }
-.voice-hud.cancel {
-  border-color: rgba(255,95,126,.5);
-  background: rgba(32,12,20,.92);
+.voice-hud::before {
+  /* Fade messages across the full feed width, down to the gap above the handle. */
+  inset: -44px calc(-1 * var(--composer-inset-right)) -7px calc(-1 * var(--composer-inset-left));
+  background: var(--bg);
+  --fade: linear-gradient(transparent, #000 56px);
 }
+/* Center the glow on the waveform even when the instructions wrap. */
+.vh-wave::before {
+  inset: -150% 0;
+  z-index: -1;
+  --fade: radial-gradient(ellipse 50% 50% at center, #000 50%, transparent);
+  color: var(--accent);
+  background: radial-gradient(ellipse 50% 50% at center, currentColor, transparent);
+  opacity: .22;
+  transition: color .2s;
+}
+.voice-hud > * { position: relative; z-index: 1; }
+.voice-hud.show { opacity: 1; transform: translateY(0); }
+.voice-hud.cancel .vh-wave::before { color: var(--rose); }
 
 .vh-wave {
   display: flex; align-items: center; justify-content: center; gap: 3px;
@@ -1115,13 +1051,13 @@ body {
 }
 .voice-hud.cancel .vh-wave i { background: rgba(255,95,126,.65); }
 
+.vh-text, .vh-hint { padding-inline: 19px; }
 .vh-text {
   font-size: 14px; line-height: 1.5; color: var(--text);
   min-height: 21px; word-break: break-word;
 }
-.vh-text .placeholder { color: var(--text-3); }
 .vh-hint {
-  margin-top: 7px; font-size: 11px; color: var(--text-3); letter-spacing: .3px;
+  margin-top: 7px; font-size: 11px; color: var(--text-2); letter-spacing: .3px;
   transition: color .2s;
 }
 .voice-hud.cancel .vh-hint { color: var(--rose); }
@@ -1308,6 +1244,49 @@ body {
 .canvas-hint { position: absolute; left: 0; right: 0; bottom: 9px; text-align: center;
                font-size: 10.5px; color: var(--text-3); letter-spacing: .3px; }
 
+/* Session status and controls. Pure images keep their original inset. */
+.drawer-body [hidden], .panel-info > :empty, .panel-notice:empty, .panel-actions:empty {
+  display: none;
+}
+.with-details .drawer-body { gap: 12px; touch-action: pan-y; }
+.panel-info { padding: 5px 5px 1px; overflow-wrap: anywhere; }
+.panel-status {
+  display: flex; align-items: center; gap: 7px;
+  color: var(--panel-tone); font-size: 12px; font-weight: 500;
+}
+.panel-status::before {
+  content: ""; width: 6px; height: 6px; background: currentColor;
+  border-radius: 50%; box-shadow: 0 0 7px currentColor;
+}
+.panel-info h3 { margin: 9px 0 0; font-size: 17px; line-height: 1.35; }
+.panel-text {
+  margin-top: 7px; color: var(--text-2); font-size: 14px; line-height: 1.5;
+  max-height: min(27dvh, 220px); white-space: pre-wrap; overflow: auto;
+  touch-action: pan-y; overscroll-behavior: contain;
+}
+.panel-progress { display: flex; align-items: center; gap: 10px; margin-top: 10px; }
+.panel-progress progress {
+  flex: 1; min-width: 0; height: 6px; border: 0; accent-color: var(--panel-tone);
+  appearance: none; background: var(--surface-2); border-radius: 3px; overflow: hidden;
+}
+.panel-progress progress::-webkit-progress-bar { background: var(--surface-2); }
+.panel-progress progress::-webkit-progress-value { background: var(--panel-tone); }
+.panel-progress span { font-size: 12px; font-variant-numeric: tabular-nums; color: var(--text-2); }
+.with-details .preview-stage { flex: 0 0 auto; }
+.with-details .preview-img { max-height: min(28dvh, 240px); }
+.panel-actions { display: flex; gap: 8px; flex-wrap: wrap; flex-shrink: 0; }
+.panel-actions button {
+  flex: 1 1 100px; min-height: 44px; min-width: 0; padding: 9px 12px;
+  overflow-wrap: anywhere; border-radius: calc(var(--composer-radius) - var(--drawer-inset));
+  font: inherit; font-size: 14px; font-weight: 500; cursor: pointer;
+  background: var(--surface-2); border: 1px solid var(--line); color: var(--text);
+}
+.panel-actions [data-style="primary"] { background: var(--cyan); color: var(--bg); }
+.panel-actions [data-style="danger"] { color: var(--rose); border-color: currentColor; }
+.panel-actions button:disabled { opacity: .55; cursor: wait; }
+.panel-actions button:active { filter: brightness(.82); }
+.panel-notice { padding: 5px; text-align: center; color: var(--text-2); font-size: 13px; }
+
 /* ========== Image preview ========== */
 .preview-stage {
   /* Keep the frame concentric even when the image is narrow. */
@@ -1346,10 +1325,14 @@ body {
 }
 .preview-img.loaded { opacity: 1; transform: none; }
 
-.preview-stage.empty { aspect-ratio: 16 / 9; }
+.preview-stage.empty {
+  /* Keep the same content bounds while letting the panel surface show through. */
+  aspect-ratio: 16 / 9;
+  background: transparent;
+  border-color: transparent;
+}
 
 .preview-empty {
-  /* Only centers the icon and text in the card; border/background are drawn by the stage itself */
   width: 100%; height: 100%;
   display: flex; flex-direction: column;
   align-items: center; justify-content: center;
@@ -1395,7 +1378,7 @@ body {
   box-shadow: 0 0 0 2px rgba(56,232,208,.16);
 }
 
-/* Collapsed: hide the handle animation while the input is focused */
+/* Reserve the larger landscape sheet for the image viewer. */
 @media (max-height: 620px) {
-  .drawer { height: 88vh; }
+  .drawer:not(.with-details) { height: 88vh; }
 }

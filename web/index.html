@@ -16,20 +16,11 @@
      to drop this meta — the status bar then goes opaque and takes the page color. -->
 <meta name="mobile-web-app-capable" content="yes">
 <title>Muscovado</title>
-<link rel="stylesheet" href="app.css?v=touch-11">
+<link rel="stylesheet" href="app.css?v=session-panels-22">
 </head>
 <body>
 
-<!-- Safari edge base: a fixed solid layer covering the notch / bottom-bar sampling zones. -->
-<div class="safari-edge-base" aria-hidden="true"></div>
-
 <div class="app">
-
-  <!-- Ambient background glow: absolute, at the bottom of the content layer and
-       masked to the middle of the page, so it never reaches the notch or bottom
-       toolbar areas and doesn't affect Safari's base-color sampling -->
-  <div class="aurora" aria-hidden="true"></div>
-
   <!-- Left-edge hot zone: swipe right from the screen edge to reveal the session list -->
   <div class="edge-swipe" id="edgeSwipe" aria-hidden="true"></div>
 
@@ -67,7 +58,7 @@
     </div>
   </header>
 
-  <!-- ══════════ Pull-up image panel ══════════ -->
+  <!-- ══════════ Pull-up session panel ══════════ -->
   <div class="drawer-backdrop" id="drawerBackdrop"></div>
 
   <!-- The sheet unfolds around its center above the composer. -->
@@ -76,7 +67,14 @@
       <div class="drawer-sheet">
         <div class="drawer-body">
 
-          <!-- Preview: images returned by Hermes (only one shown for now) -->
+          <div class="panel-info" id="panelInfo" hidden>
+            <div class="panel-status" id="panelStatus" role="status"></div>
+            <h3 id="panelTitle"></h3>
+            <div class="panel-text" id="panelText"></div>
+            <div class="panel-progress" id="panelProgress" hidden>
+              <progress max="100" aria-label="Task progress"></progress><span></span>
+            </div>
+          </div>
           <div class="preview-stage empty" id="previewStage">
             <img class="preview-img" id="previewImg" draggable="false" alt="" hidden>
             <div class="preview-empty" id="previewEmpty">
@@ -88,7 +86,8 @@
               <span>No image</span>
             </div>
           </div>
-
+          <div class="panel-actions" id="panelActions"></div>
+          <div class="panel-notice" id="panelNotice" role="status"></div>
         </div>
       </div>
     </section>
@@ -111,7 +110,7 @@
     <div class="voice-review"><span id="reviewStatus" role="status"></span>
       <button id="restoreTranscript" type="button" hidden>Restore original</button></div>
     <div class="composer-gesture" id="composerGesture">
-      <button class="drawer-trigger" id="drawerTrigger" type="button" aria-label="Image preview"
+      <button class="drawer-trigger" id="drawerTrigger" type="button" aria-label="Session panel" data-state="empty"
               aria-controls="drawer" aria-expanded="false">
         <span class="dt-pill" aria-hidden="true"></span>
       </button>
@@ -139,7 +138,8 @@
 </div>
 
 <script src="markdown.js"></script>
-<script src="app.js?v=touch-11"></script>
+<script src="panel.js?v=session-panels-22"></script>
+<script src="app.js?v=session-panels-22"></script>
 <script src="composer.js?v=touch-11"></script>
 </body>
 </html>

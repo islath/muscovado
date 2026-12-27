@@ -61,6 +61,19 @@ conversation on a named connection by including `source` in the first POST.
 Platform credentials and platform-specific synchronization belong in the
 adapter. An external chat platform needs a matching adapter.
 
+### Session panels
+
+An app can push a session-specific image, text, progress or a choice of actions
+to `POST /api/panel/push` with its own bearer token. Add a unique `panel_token`
+to that app's config and handle `POST /panel/action` to receive button clicks.
+The gateway stores the latest snapshot per source and local session ID. Its
+version protects against stale buttons and delayed callbacks. Existing adapters
+can continue using just the three chat endpoints.
+
+See the [integration guide, section 4](docs/INTEGRATION.md) and
+[local demo](examples/panel_app.py). Run `python3 -B -m unittest discover -s tests`
+to check authentication, routing, concurrent updates and image compatibility.
+
 ## Voice correction
 
 Release to send the transcript, or swipe up before releasing to keep it as an editable draft. A new long press replaces the draft. To automatically
@@ -151,6 +164,7 @@ The repo ships a complete, working Hermes backend:
 ```
 server/authd.py    auth + static files + gateway proxy + voice draft APIs
 server/gateway.py  application connections, session aggregation and routing
+server/panels.py   panel storage, validation and action dispatch
 server/asr_api.py  local speech recognition (sherpa-onnx Paraformer)
 ```
 
@@ -181,6 +195,9 @@ implement the three routes in the [gateway contract](#application-gateway).
 | `POST /api/asr/correct` | Correct a transcript draft with the configured model |
 | `POST /api/asr` | Raw audio bytes in, `{text}` out |
 | `GET /api/image?t=<token>` | Image bytes |
+| `GET /api/panel?id=<sid>[&since=<version>]` | Snapshot or long poll for changes |
+| `POST /api/panel/read` | Mark a specific version as read |
+| `POST /api/panel/action` | Dispatch a button offered by that version |
 
 ### Stream events
 

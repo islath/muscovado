@@ -12,17 +12,21 @@ from urllib.request import Request, urlopen
 import hermes_backend as hermes
 from api_http import APIHandler
 from io_backend import IOBackend, as_text
+from panels import Conflict, PanelStore, validate_panel
 from settings import CHAT_MAX_CHARS, CONFIG, DB_PATH, GATEWAY_SOCKET, STATE_DIR
 
 
 class Application:
     """An external app owns its session list, history, and send operation."""
-    def __init__(self, url):
+    def __init__(self, url, panel_token=None):
+        self.panel_token = panel_token
         self.url = url.rstrip("/")
 
     def request(self, path, payload=None):
         body = json.dumps(payload).encode() if payload is not None else None
         req = Request(self.url + path, data=body, headers={"Content-Type": "application/json"})
+        if path == "/panel/action" and self.panel_token:
+            req.add_unredirected_header("Authorization", "Bearer " + self.panel_token)
         with urlopen(req, timeout=30 if body else 5) as response:
             data = response.read(2**20 + 1)
         if len(data) > 2**20:
@@ -65,7 +69,7 @@ def connections():
         if kind == "hermes":
             result[name] = None
         elif kind == "app":
-            result[name] = Application(url)
+            result[name] = Application(url, cfg.get("panel_token"))
         elif kind in ("echo", "http"):
             result[name] = IOBackend(kind, url, DB_PATH, name)
         else:
@@ -97,12 +101,45 @@ def valid_id(adapter, sid):
     return (hermes.CHAT_SESSION_RE if adapter else hermes.HERMES_SID_RE).fullmatch(sid)
 
 
+def panel_tokens():
+    tokens = {}
+    for source, cfg in CONFIG.get("applications", {}).items():
+        if "panel_token" not in cfg:
+            continue
+        token = cfg["panel_token"]
+        if (cfg["type"] != "app" or not isinstance(token, str)
+                or not re.fullmatch(r"[A-Za-z0-9_-]{32,128}", token) or token in tokens.values()):
+            raise ValueError(f"{source} requires a unique, URL-safe app panel token (32-128 chars)")
+        tokens[source] = token
+    return tokens
+
+
+PANEL_TOKENS = panel_tokens()
+PANELS = PanelStore(DB_PATH)
+
+
+def panel_session(public):
+    source, sid = route(public)
+    if not sid or not valid_id(CONNECTIONS[source], sid):
+        raise ValueError("invalid session id")
+    return source, sid
+
+
+def panel_version(value):
+    if type(value) is not int or value < 0:
+        raise ValueError("invalid panel version")
+    return value
+
+
 class Gateway(APIHandler):
     def log_message(self, *args):
         pass
 
     def do_GET(self):
         path = urlparse(self.path).path
+        if path == "/api/panel":
+            self._get_panel()
+            return
         if path == "/api/status":
             kind = CONFIG.get("backend", "hermes")
             status = {"name": kind, **(hermes.hermes_status() if kind == "hermes" else {"ok": True})}
@@ -162,10 +199,60 @@ class Gateway(APIHandler):
         self._json(404, {"error": "unknown route"})
 
     def do_POST(self):
-        if self.path in ("/api/io", "/api/chat"):
+        if self.path in ("/api/panel/push", "/api/panel/read", "/api/panel/action"):
+            self._post_panel()
+        elif self.path in ("/api/io", "/api/chat"):
             self._handle_chat(self.path == "/api/io")
         else:
             self._json(404, {"error": "unknown route"})
+
+    def _get_panel(self):
+        try:
+            qs = parse_qs(urlparse(self.path).query)
+            source, sid = panel_session(qs.get("id", [""])[0])
+            since = panel_version(int(qs["since"][0])) if "since" in qs else None
+            result = PANELS.get(source, sid, since)
+            self._json(200, {"ok": True, **result}, {"Cache-Control": "no-store"})
+        except ValueError as exc:
+            self._json(400, {"error": str(exc)})
+        except (BrokenPipeError, ConnectionResetError):
+            pass  # The user switched chats while waiting for the next version.
+
+    def _post_panel(self):
+        try:
+            if self.path == "/api/panel/push":
+                auth = self.headers.get("Authorization", "")
+                source = next((name for name, key in PANEL_TOKENS.items()
+                               if auth.isascii() and secrets.compare_digest(auth, "Bearer " + key)), None)
+                if not source:
+                    self.close_connection = True
+                    self._json(401, {"error": "invalid application credential"})
+                    return
+                body = self._read_json(limit=1024 * 1024)
+                sid = body.get("session_id")
+                if not valid_id(CONNECTIONS[source], sid) or "panel" not in body:
+                    raise ValueError("requires a local session_id and panel")
+                if body.keys() - {"session_id", "panel", "expected_version"}:
+                    raise ValueError("unknown push fields")
+                expected = panel_version(body["expected_version"]) if "expected_version" in body else None
+                result = PANELS.put(source, sid, validate_panel(body["panel"]), expected)
+                self._json(200, {"ok": True, "version": result["version"]})
+                return
+            body = self._read_json()
+            source, sid = panel_session(body.get("session_id"))
+            version = panel_version(body.get("version"))
+            if self.path == "/api/panel/read":
+                result = PANELS.read(source, sid, version)
+            else:
+                adapter = CONNECTIONS[source]
+                if not isinstance(adapter, Application):
+                    raise ValueError("session does not support actions")
+                result = PANELS.act(source, sid, version, body.get("action_id"), adapter)
+            self._json(200, {"ok": True, **result})
+        except Conflict as exc:
+            self._json(409, {"error": str(exc)})
+        except (ValueError, RecursionError) as exc:
+            self._json(400, {"error": str(exc)})
 
     def _handle_chat(self, io_request=False) -> None:
         payload = self._read_json(limit=64 * 1024)
@@ -217,6 +304,9 @@ class Gateway(APIHandler):
                 if evt.get("session_id"):
                     final_sid = evt["session_id"]
                     evt["session_id"] = public_id(source, final_sid)
+                if adapter is None and evt["type"] == "done" and evt.get("images") and final_sid:
+                    saved = PANELS.put(source, final_sid, {"state": "new", "image": evt["images"][0]["url"]})
+                    evt["panel_version"] = saved["version"]
                 self._ndjson_write(evt)
         except (BrokenPipeError, ConnectionResetError):
             # Browser disconnected (page switch / network loss); the Hermes process is
@@ -248,6 +338,7 @@ def main():
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         if os.path.exists(GATEWAY_SOCKET):
             os.unlink(GATEWAY_SOCKET)
+        PANELS.initialize()
         for adapter in CONNECTIONS.values():
             if isinstance(adapter, IOBackend):
                 adapter.initialize()

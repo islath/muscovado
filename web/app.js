@@ -1,7 +1,7 @@
 /* ════════════════════════════════════════════════════════════
    Muscovado · frontend interaction logic
    - Bottom composer: tap to type / hold to talk / swipe up to cancel
-   - Pull-up image panel at the top
+   - Pull-up session panel above the input
    - Conversation feed in the middle
    ════════════════════════════════════════════════════════════ */
 'use strict';
@@ -248,10 +248,12 @@ function drainQueue() {
   const targetBk = activeBk;
   addUser(text, isVoice);
   busy = true;
+  sessionPanel.task('running');
 
   /* Safety net: no exception may leave busy stuck, or later messages are silently dropped */
   const release = once(() => {
     busy = false;
+    if (view === viewVersion) sessionPanel.task(null);
     drainQueue();
   });
   const guard = setTimeout(() => {
@@ -553,14 +555,8 @@ function drainQueue() {
                dropped as "busy". Cancel the reader so read() returns at once. */
             try { reader.cancel(); } catch (e) { /* already closed */ }
             if (evt.ms) paintLatency(evt.ms);
-            /* Hermes produced images this turn (referenced in text or newly generated)
-               → send them to the preview panel and light up the pull handle */
-            if (Array.isArray(evt.images) && evt.images.length) {
-              lastImages = evt.images;
-              showPreview(evt.images[0].url);
-              const trig = document.getElementById('drawerTrigger');
-              if (trig) trig.classList.add('has-image');
-            }
+            // Persisted images arrive through the same versioned watch as app panels.
+            if (!evt.panel_version && evt.images?.[0]?.url) sessionPanel.preview(evt.images[0].url);
           } else if (evt.type === 'error') {
             throw new Error(evt.error || 'Backend error');
           }
@@ -591,9 +587,11 @@ function drainQueue() {
          Note: swallow errors here. This runs after the stream ends; a throw
          would fall into the catch below and overwrite the rendered answer with
          plain text — looking like "the answer didn't render until refresh". */
+      if (view !== viewVersion) return;
       if (sid) {
         const existed = serverSessions.some((s) => s.id === sid);
         activeSid = sid;
+        sessionPanel.bind(sid);
         if (!existed) {
           try {
             await loadSessions();
@@ -720,6 +718,7 @@ function advanceDrawer(now) {
     if (Math.abs(goal - progress) < .001) progress = goal;
   }
   paintDrawer(progress);
+  if (progress === 1 && dOpen && !pull) sessionPanel.opened();
   // Only the user's drag can cross the threshold. Ignore layout repaints
   // and latch once per gesture so a trembling finger cannot repeat the tick.
   if (pull?.dragging && pull.touch && !pull.crossedCenter) {
@@ -813,7 +812,8 @@ function pullEnd(cancelled = false) {
 function bindDrawerPull(zone, opening) {
   const begin = (point, target) => {
     const handle = trigger.contains(target);
-    if (opening && !handle && target.closest('button')) return;
+    if (!handle && target.closest('button')) return;
+    if (!opening && target.closest('.panel-text') && target.scrollHeight > target.clientHeight) return;
     pullStart(point, opening, handle);
   };
   const opts = { passive: true, capture: true };
@@ -868,57 +868,13 @@ const drawerObserver = new ResizeObserver(() => {
 drawerObserver.observe(drawer);
 drawerObserver.observe(drawerClip);
 
-/* ───────────────────────── Image preview ───────────────────────── */
-/* Images returned by Hermes are shown here.
-   Current design: one at a time — newer images replace it; no thumbnail list.
-   External code only needs window.__showPreview(url). */
-const previewStage = $('#previewStage');
-const previewImg = $('#previewImg');
-const previewEmpty = $('#previewEmpty');
+const sessionPanel = createSessionPanel(apiFetch, ready, () => dOpen && progress === 1);
 
-function showPreview(url) {
-  if (!previewImg || !url || typeof url !== 'string') return;
-  previewImg.classList.remove('loaded');
-  previewImg.hidden = false;
-  if (previewEmpty) previewEmpty.style.display = 'none';
-  if (previewStage) previewStage.classList.remove('empty');
-
-  previewImg.src = url;
-  /* onload may not fire for cached images; use complete as a fallback */
-  const reveal = () => previewImg.classList.add('loaded');
-  if (previewImg.complete && previewImg.naturalWidth) reveal();
-  else previewImg.onload = reveal;
+function switchPanel(id) {
+  pull = null;
+  if (dOpen || progress || goal) settleDrawer(false);
+  sessionPanel.bind(id);
 }
-
-/* Clear the preview back to the "No image" empty state */
-/* Images sent by Hermes this turn (the first one goes to the preview) */
-let lastImages = [];
-
-function clearPreview() {
-  lastImages = [];
-  const trig = document.getElementById('drawerTrigger');
-  if (trig) trig.classList.remove('has-image');
-  if (!previewImg) return;
-  previewImg.removeAttribute('src');
-  previewImg.classList.remove('loaded');
-  previewImg.hidden = true;
-  if (previewEmpty) previewEmpty.style.display = '';
-  if (previewStage) previewStage.classList.add('empty');
-}
-
-/* Tap the image to view it full screen (native Safari preview, no custom overlay) */
-previewImg?.addEventListener('click', () => {
-  if (!previewImg.src) return;
-  window.open(previewImg.src, '_blank');
-});
-
-/* Legacy API: arrays are accepted but only the first item is used (one image at a time) */
-window.__addPreviewImages = (urls) => {
-  const url = Array.isArray(urls) ? urls[0] : urls;
-  showPreview(url);
-};
-window.__showPreview = showPreview;
-window.__clearPreview = clearPreview;
 
 /* ══════════ Top bar fade mask ══════════ */
 /* Show the fade mask only once content actually scrolls under the top bar,
@@ -1127,7 +1083,7 @@ async function switchSession(id) {
 
   msgList.innerHTML = '';
   sendQueue.length = 0;
-  clearPreview();
+  switchPanel(id);
   const tip = addTyping('Loading history');
   try {
     const data = await apiFetch('history?id=' + encodeURIComponent(id));
@@ -1155,7 +1111,7 @@ function newSession() {
   activeBk = newBk();
   msgList.innerHTML = '';
   sendQueue.length = 0;
-  clearPreview();
+  switchPanel(null);
   renderSessions();
   sessionsClose();
   showWelcome();

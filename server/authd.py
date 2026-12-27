@@ -5,6 +5,7 @@ from __future__ import annotations
 from api_http import APIHandler
 from settings import BASE_DIR, CHAT_MAX_CHARS, CONFIG, DB_PATH, GATEWAY_SOCKET, SECRET_PATH, STATE_DIR
 from http.client import HTTPConnection, HTTPException
+from contextlib import closing, contextmanager
 import socket
 
 import argparse
@@ -51,6 +52,7 @@ STATIC_FILES = {
     "app.css": "text/css; charset=utf-8",
     "app.js": "application/javascript; charset=utf-8",
     "markdown.js": "application/javascript; charset=utf-8",
+    "panel.js": "application/javascript; charset=utf-8",
     "composer.js": "application/javascript; charset=utf-8",
 }
 
@@ -86,11 +88,14 @@ def now() -> int:
     return int(time.time())
 
 
-def db() -> sqlite3.Connection:
-    conn = sqlite3.connect(DB_PATH, timeout=10)
-    conn.row_factory = sqlite3.Row
-    conn.execute("PRAGMA journal_mode=WAL")
-    return conn
+@contextmanager
+def db():
+    # Each browser watch authenticates on a separate request. Release the
+    # connection immediately after committing, before waiting for the gateway.
+    with closing(sqlite3.connect(DB_PATH, timeout=10)) as conn, conn:
+        conn.row_factory = sqlite3.Row
+        conn.execute("PRAGMA journal_mode=WAL")
+        yield conn
 
 
 def init_db() -> None:
@@ -438,7 +443,7 @@ class Handler(APIHandler):
 
         token = self._cookie_token()
 
-        if path in ("/api/status", "/api/sessions", "/api/history", "/api/image"):
+        if path in ("/api/status", "/api/sessions", "/api/history", "/api/image", "/api/panel"):
             self._gateway(head_only=head_only)
             return
 
@@ -469,6 +474,25 @@ class Handler(APIHandler):
             self._handle_login()
             return
 
+        # The gateway authenticates this single app-only endpoint. A web login
+        # never authorizes a push, and an app key cannot authorize browser APIs.
+        if self.path == "/api/panel/push":
+            auth = self.headers.get("Authorization", "")
+            if not re.fullmatch(r"Bearer [A-Za-z0-9_-]{32,128}", auth):
+                self.close_connection = True
+                self._json(401, {"error": "application credential required"})
+                return
+            try:
+                length = int(self.headers.get("Content-Length", "0"))
+            except ValueError:
+                length = 0
+            if not 0 < length <= 1024 * 1024 or self.headers.get("Transfer-Encoding"):
+                self.close_connection = True
+                self._json(413, {"error": "expected a JSON body up to 1 MiB"})
+                return
+            self._gateway(self.rfile.read(length), authorization=auth)
+            return
+
         # Every other POST must satisfy all of: logged in + legitimate origin + correct CSRF
         if not self._authed():
             self._json(401, {"ok": False, "error": "not logged in"})
@@ -485,7 +509,7 @@ class Handler(APIHandler):
             })
             return
 
-        if path in ("/api/chat", "/api/io"):
+        if path in ("/api/chat", "/api/io", "/api/panel/read", "/api/panel/action"):
             self._gateway(self._read_json())
             return
 
@@ -656,12 +680,16 @@ class Handler(APIHandler):
             "ms": payload.get("ms", 0),
         })
 
-    def _gateway(self, payload=None, head_only=False):
+    def _gateway(self, payload=None, head_only=False, authorization=None):
         conn = GatewayConnection("localhost", timeout=210)
         try:
-            body = json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode() if payload is not None else None
-            conn.request("POST" if body is not None else "GET", self.path, body,
-                         {"Content-Type": "application/json"})
+            headers = {"Content-Type": "application/json"}
+            body = payload
+            if authorization:
+                headers["Authorization"] = authorization
+            elif payload is not None:
+                body = json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode()
+            conn.request("POST" if body is not None else "GET", self.path, body, headers)
             response = conn.getresponse()
             ctype = response.getheader("Content-Type", "application/json")
             if ctype.startswith("application/x-ndjson"):
